@@ -222,6 +222,19 @@ export function boxOverlapRatio(innerBox, outerBox) {
   return interArea / innerArea;
 }
 
+export function boxIoU(boxA, boxB) {
+  const a = normalizeBox(boxA);
+  const b = normalizeBox(boxB);
+  if (!a || !b) return 0;
+  const xOverlap = Math.max(0, Math.min(a.xMax, b.xMax) - Math.max(a.xMin, b.xMin));
+  const yOverlap = Math.max(0, Math.min(a.yMax, b.yMax) - Math.max(a.yMin, b.yMin));
+  const interArea = xOverlap * yOverlap;
+  const areaA = (a.xMax - a.xMin) * (a.yMax - a.yMin);
+  const areaB = (b.xMax - b.xMin) * (b.yMax - b.yMin);
+  const unionArea = areaA + areaB - interArea;
+  return unionArea > 0 ? interArea / unionArea : 0;
+}
+
 export function isPlausiblePhoneBox(box) {
   const b = normalizeBox(box);
   if (!b) return false;
@@ -303,6 +316,246 @@ export function matrixToHeadPose(matrixData) {
   };
 }
 
+function landmarkVisibility(pt) {
+  if (!pt || typeof pt.x !== 'number' || typeof pt.y !== 'number') return 0;
+  return typeof pt.visibility === 'number' ? pt.visibility : 1;
+}
+
+/**
+ * Estimates { yaw, pitch, roll } from MediaPipe PoseLandmarker landmarks (works on side profiles).
+ */
+export function poseLandmarksToHeadPose(landmarks, worldLandmarks = null, aspectRatio = 16 / 9) {
+  if (!Array.isArray(landmarks) || landmarks.length < 13) return null;
+
+  const noseVis = landmarkVisibility(landmarks[0]);
+  const earLVis = landmarkVisibility(landmarks[7]);
+  const earRVis = landmarkVisibility(landmarks[8]);
+  const eyeLVis = landmarkVisibility(landmarks[2]);
+  const eyeRVis = landmarkVisibility(landmarks[5]);
+
+  if (noseVis < 0.35) return null;
+  if (Math.max(earLVis, earRVis, eyeLVis, eyeRVis) < 0.35) return null;
+
+  const useWorld = Array.isArray(worldLandmarks) && worldLandmarks.length >= 13;
+  const pts = useWorld ? worldLandmarks : landmarks;
+  const xScale = useWorld ? 1 : Number(aspectRatio) || 16 / 9;
+
+  const readPt = (idx) => {
+    const p = pts[idx];
+    if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') return null;
+    return {
+      x: p.x * xScale,
+      y: p.y,
+      z: Number(p.z ?? 0)
+    };
+  };
+
+  const nose = readPt(0);
+  if (!nose) return null;
+
+  let earMid = null;
+  if (Math.max(earLVis, earRVis) >= 0.15) {
+    const pL = readPt(7);
+    const pR = readPt(8);
+    const wL = pL ? Math.max(0, earLVis) : 0;
+    const wR = pR ? Math.max(0, earRVis) : 0;
+    const wSum = wL + wR;
+    if (wSum > 0) {
+      earMid = {
+        x: ((pL ? pL.x * wL : 0) + (pR ? pR.x * wR : 0)) / wSum,
+        y: ((pL ? pL.y * wL : 0) + (pR ? pR.y * wR : 0)) / wSum,
+        z: ((pL ? pL.z * wL : 0) + (pR ? pR.z * wR : 0)) / wSum
+      };
+    }
+  }
+
+  if (!earMid) {
+    const pL = readPt(2);
+    const pR = readPt(5);
+    const wL = pL ? Math.max(0, eyeLVis) : 0;
+    const wR = pR ? Math.max(0, eyeRVis) : 0;
+    const wSum = wL + wR;
+    if (wSum <= 0) return null;
+    earMid = {
+      x: ((pL ? pL.x * wL : 0) + (pR ? pR.x * wR : 0)) / wSum,
+      y: ((pL ? pL.y * wL : 0) + (pR ? pR.y * wR : 0)) / wSum,
+      z: ((pL ? pL.z * wL : 0) + (pR ? pR.z * wR : 0)) / wSum
+    };
+  }
+
+  const dx = nose.x - earMid.x;
+  const dy = nose.y - earMid.y;
+  const dz = -(nose.z - earMid.z);
+  const radToDeg = 180 / Math.PI;
+
+  const yaw = Math.max(-120, Math.min(120, Math.atan2(dx, dz) * radToDeg));
+  const horiz = Math.max(0.02, Math.hypot(dx, dz));
+  const pitch = Math.max(-80, Math.min(80, -Math.atan2(dy, horiz) * radToDeg));
+
+  let roll = 0;
+  if (Math.abs(yaw) <= 40 && eyeLVis >= 0.35 && eyeRVis >= 0.35) {
+    const eyeL = readPt(2);
+    const eyeR = readPt(5);
+    if (eyeL && eyeR) {
+      const dxEye = Math.max(0.01, Math.abs(eyeR.x - eyeL.x));
+      const dyEye = eyeR.y - eyeL.y;
+      roll = Math.max(-45, Math.min(45, Math.atan2(dyEye, dxEye) * radToDeg));
+    }
+  }
+
+  return {
+    yaw: Number(yaw.toFixed(2)),
+    pitch: Number(pitch.toFixed(2)),
+    roll: Number(roll.toFixed(2))
+  };
+}
+
+/**
+ * Extracts headPose, faceBox, mouthBox and faceMetrics from PoseLandmarker landmarks.
+ */
+export function poseLandmarksToHeadData(landmarks, worldLandmarks = null, aspectRatio = 16 / 9) {
+  const headPose = poseLandmarksToHeadPose(landmarks, worldLandmarks, aspectRatio);
+  if (!headPose) return null;
+
+  let xMin = 1;
+  let yMin = 1;
+  let xMax = 0;
+  let yMax = 0;
+  let count = 0;
+  for (let i = 0; i <= 10; i += 1) {
+    const pt = landmarks[i];
+    if (landmarkVisibility(pt) < 0.25) continue;
+    count += 1;
+    if (pt.x < xMin) xMin = pt.x;
+    if (pt.y < yMin) yMin = pt.y;
+    if (pt.x > xMax) xMax = pt.x;
+    if (pt.y > yMax) yMax = pt.y;
+  }
+  if (count === 0) return null;
+
+  const rawW = xMax - xMin;
+  const rawH = yMax - yMin;
+  const span = Math.max(0.06, rawW, rawH);
+  const cx = (xMin + xMax) / 2;
+  const cy = (yMin + yMax) / 2;
+  const halfW = Math.max(rawW / 2, span / 2) + 0.35 * span;
+  const halfH = Math.max(rawH / 2, span / 2) + 0.45 * span;
+
+  const faceBox = normalizeBox({
+    xMin: cx - halfW,
+    yMin: cy - halfH,
+    xMax: cx + halfW,
+    yMax: cy + halfH
+  });
+
+  let mouthBox = null;
+  const mL = landmarks[9];
+  const mR = landmarks[10];
+  if (landmarkVisibility(mL) >= 0.3 && landmarkVisibility(mR) >= 0.3) {
+    mouthBox = normalizeBox({
+      xMin: Math.min(mL.x, mR.x) - 0.02,
+      yMin: Math.min(mL.y, mR.y) - 0.02,
+      xMax: Math.max(mL.x, mR.x) + 0.02,
+      yMax: Math.max(mL.y, mR.y) + 0.02
+    });
+  } else {
+    const nose = landmarks[0];
+    mouthBox = normalizeBox({
+      xMin: nose.x - 0.02,
+      yMin: nose.y + 0.01,
+      xMax: nose.x + 0.02,
+      yMax: nose.y + 0.04
+    });
+  }
+
+  const faceMetrics = {
+    centerY: (faceBox.yMin + faceBox.yMax) / 2,
+    eyeDist: null
+  };
+
+  return { headPose, faceBox, mouthBox, faceMetrics };
+}
+
+/**
+ * Extracts shoulder-relative head height metrics from PoseLandmarker landmarks
+ * to detect sleeping postures (head collapsed on desk, slouched/buried in arms)
+ * from both frontal and side-profile views.
+ */
+export function extractPoseSleepMetrics(landmarks) {
+  if (!Array.isArray(landmarks) || landmarks.length < 13) return null;
+
+  const visL = landmarkVisibility(landmarks[11]);
+  const visR = landmarkVisibility(landmarks[12]);
+  const shoulderVis = Math.max(visL, visR);
+  if (shoulderVis < 0.35) return null;
+
+  let sxSum = 0;
+  let sySum = 0;
+  let swSum = 0;
+  if (visL >= 0.35 && landmarks[11]) {
+    sxSum += landmarks[11].x * visL;
+    sySum += landmarks[11].y * visL;
+    swSum += visL;
+  }
+  if (visR >= 0.35 && landmarks[12]) {
+    sxSum += landmarks[12].x * visR;
+    sySum += landmarks[12].y * visR;
+    swSum += visR;
+  }
+  if (swSum <= 0) return null;
+  const shoulderMidX = sxSum / swSum;
+  const shoulderMidY = sySum / swSum;
+
+  const headIndices = [0, 7, 8, 2, 5];
+  let hxSum = 0;
+  let hySum = 0;
+  let hCount = 0;
+  for (const idx of headIndices) {
+    const pt = landmarks[idx];
+    if (landmarkVisibility(pt) >= 0.25) {
+      hxSum += pt.x;
+      hySum += pt.y;
+      hCount += 1;
+    }
+  }
+
+  let headOccluded = false;
+  if (hCount === 0) {
+    for (const idx of [0, 7, 8]) {
+      const pt = landmarks[idx];
+      if (
+        pt &&
+        typeof pt.x === 'number' &&
+        typeof pt.y === 'number' &&
+        pt.x >= 0 &&
+        pt.x <= 1 &&
+        pt.y >= 0 &&
+        pt.y <= 1
+      ) {
+        hxSum += pt.x;
+        hySum += pt.y;
+        hCount += 1;
+      }
+    }
+    if (hCount === 0) return null;
+    headOccluded = true;
+  }
+
+  const headX = hxSum / hCount;
+  const headY = hySum / hCount;
+  const headAboveShoulder = Number((shoulderMidY - headY).toFixed(4));
+
+  return {
+    headX,
+    headY,
+    shoulderMidX,
+    shoulderMidY,
+    headAboveShoulder,
+    shoulderVis,
+    headOccluded
+  };
+}
+
 export function buildForbiddenLabelMap(categories = DEFAULT_SETTINGS.categories) {
   const map = new Map();
   const cfg = { ...DEFAULT_SETTINGS.categories, ...(categories || {}) };
@@ -325,9 +578,11 @@ export class FocusSessionEvaluator {
     this.baseRoll = 0;
     this.baseFaceY = null;
     this.baseEyeDist = null;
+    this.baseHeadAboveShoulder = null;
     this.hasCalibration = false;
     this.lastValidPose = null;
     this.lastValidFaceMetrics = null;
+    this.lastValidPoseMetrics = null;
 
     this.focusedMs = 0;
     this.distractedMs = 0;
@@ -343,6 +598,12 @@ export class FocusSessionEvaluator {
     this._pendingStartTs = null;
     this._recoveryStartTs = null;
     this._lastPhoneCenter = null;
+
+    // Motion tracking for sleep stillness detection
+    this._prevHeadPos = null;
+    this._prevHandCenters = [];
+    this._prevMotionTs = null;
+    this._sleepReason = null;
 
     // Rolling windows for anti-flicker
     this._phoneWindow = [];
@@ -422,7 +683,11 @@ export class FocusSessionEvaluator {
     this._resetDetectors();
   }
 
-  calibrate(pose = this.lastValidPose, faceMetrics = this.lastValidFaceMetrics) {
+  calibrate(
+    pose = this.lastValidPose,
+    faceMetrics = this.lastValidFaceMetrics,
+    poseMetrics = this.lastValidPoseMetrics
+  ) {
     if (!pose || typeof pose.yaw !== 'number' || typeof pose.pitch !== 'number') {
       return false;
     }
@@ -432,10 +697,25 @@ export class FocusSessionEvaluator {
     if (faceMetrics && typeof faceMetrics.centerY === 'number') {
       this.baseFaceY = faceMetrics.centerY;
       this.baseEyeDist = faceMetrics.eyeDist || this.baseEyeDist;
+    } else if (
+      poseMetrics &&
+      typeof poseMetrics.headY === 'number' &&
+      poseMetrics.headAboveShoulder > 0.04
+    ) {
+      this.baseFaceY = poseMetrics.headY;
+    }
+    if (
+      poseMetrics &&
+      typeof poseMetrics.headAboveShoulder === 'number' &&
+      poseMetrics.headAboveShoulder > 0.04
+    ) {
+      this.baseHeadAboveShoulder = poseMetrics.headAboveShoulder;
     }
     this.hasCalibration = true;
     this._lookAwayStartTs = null;
     this._postureStartTs = null;
+    this._drowsyStartTs = null;
+    this._sleepReason = null;
     return true;
   }
 
@@ -445,6 +725,7 @@ export class FocusSessionEvaluator {
     this.baseRoll = 0;
     this.baseFaceY = null;
     this.baseEyeDist = null;
+    this.baseHeadAboveShoulder = null;
     this.hasCalibration = false;
   }
 
@@ -459,6 +740,10 @@ export class FocusSessionEvaluator {
     this._absenceStartTs = null;
     this._lookAwayStartTs = null;
     this._drowsyStartTs = null;
+    this._sleepReason = null;
+    this._prevHeadPos = null;
+    this._prevHandCenters = [];
+    this._prevMotionTs = null;
     this._nailBiteStartTs = null;
     this._postureStartTs = null;
   }
@@ -573,7 +858,11 @@ export class FocusSessionEvaluator {
     const fingertips = Array.isArray(observation.fingertips) ? observation.fingertips : [];
     const mouthBox = observation.mouthBox ? normalizeBox(observation.mouthBox) : null;
     const faceMetrics = observation.faceMetrics || null;
+    const poseMetrics = observation.poseMetrics || null;
+    const faceBox = observation.faceBox ? normalizeBox(observation.faceBox) : null;
     const facePresent = Boolean(observation.facePresent);
+    const faceSource = observation.faceSource || 'face_mesh';
+    const posePresent = Boolean(observation.posePresent);
     const headPose = observation.headPose || null;
     const blendshapes = observation.blendshapes || null;
 
@@ -590,6 +879,62 @@ export class FocusSessionEvaluator {
         }
       }
     }
+    if (
+      poseMetrics &&
+      poseMetrics.shoulderVis >= 0.35 &&
+      typeof poseMetrics.headAboveShoulder === 'number'
+    ) {
+      this.lastValidPoseMetrics = poseMetrics;
+      if (this.baseHeadAboveShoulder == null && poseMetrics.headAboveShoulder > 0.04) {
+        this.baseHeadAboveShoulder = poseMetrics.headAboveShoulder;
+      }
+      if (
+        this.baseFaceY == null &&
+        typeof poseMetrics.headY === 'number' &&
+        poseMetrics.headAboveShoulder > 0.04
+      ) {
+        this.baseFaceY = poseMetrics.headY;
+      }
+    }
+
+    // Motion / Stillness Estimation for Sleep Sensor
+    const headPos = faceBox
+      ? boxCenter(faceBox)
+      : poseMetrics && typeof poseMetrics.headX === 'number' && typeof poseMetrics.headY === 'number'
+        ? { x: poseMetrics.headX, y: poseMetrics.headY }
+        : faceMetrics && typeof faceMetrics.centerY === 'number'
+          ? { x: 0.5, y: faceMetrics.centerY }
+          : null;
+    const handCenters = handBoxes.map(boxCenter).filter(Boolean);
+    let headSpeed = 0;
+    let handSpeed = 0;
+    if (this._prevMotionTs != null) {
+      const dtSec = (nowMs - this._prevMotionTs) / 1000;
+      if (dtSec > 0 && dtSec <= 2.5) {
+        const effDt = Math.max(0.05, dtSec);
+        if (headPos && this._prevHeadPos) {
+          headSpeed = Math.hypot(headPos.x - this._prevHeadPos.x, headPos.y - this._prevHeadPos.y) / effDt;
+        }
+        if (handCenters.length > 0 && this._prevHandCenters.length > 0) {
+          let maxMinDist = 0;
+          for (const hc of handCenters) {
+            let minDist = Infinity;
+            for (const prevHc of this._prevHandCenters) {
+              const d = Math.hypot(hc.x - prevHc.x, hc.y - prevHc.y);
+              if (d < minDist) minDist = d;
+            }
+            if (minDist < Infinity && minDist > maxMinDist) {
+              maxMinDist = minDist;
+            }
+          }
+          handSpeed = maxMinDist / effDt;
+        }
+      }
+    }
+    this._prevHeadPos = headPos;
+    this._prevHandCenters = handCenters;
+    this._prevMotionTs = nowMs;
+    const isStill = headSpeed <= 0.055 && handSpeed <= 0.11;
 
     const threshold = Number(this.settings.confidenceThreshold ?? 0.45);
     const forbiddenMap = buildForbiddenLabelMap(this.settings.categories);
@@ -597,9 +942,13 @@ export class FocusSessionEvaluator {
     const studyHardwareBoxes = objects
       .filter((o) => {
         const lbl = String(o.label || '').toLowerCase();
+        const score = Number(o.score ?? 0);
+        if (lbl === 'book') {
+          return (!o.persisted && score >= 0.15) || (o.persisted && score >= 0.24);
+        }
         return (
-          (lbl === 'book' || lbl === 'laptop' || lbl === 'keyboard' || lbl === 'mouse') &&
-          Number(o.score ?? 0) >= 0.35
+          (lbl === 'laptop' || lbl === 'keyboard' || lbl === 'mouse') &&
+          score >= 0.35
         );
       })
       .map((o) => normalizeBox(o.box))
@@ -697,7 +1046,7 @@ export class FocusSessionEvaluator {
       (o) => String(o.label).toLowerCase() === 'person' && Number(o.score ?? 0) >= 0.25
     );
     let absenceTriggered = false;
-    if (!personPresent && !facePresent) {
+    if (!personPresent && !facePresent && !posePresent) {
       if (this._absenceStartTs == null) this._absenceStartTs = nowMs;
       if ((nowMs - this._absenceStartTs) / 1000 >= Number(this.settings.absenceGraceSec ?? 4.0)) {
         absenceTriggered = true;
@@ -711,21 +1060,30 @@ export class FocusSessionEvaluator {
     const profile =
       POSTURE_PROFILES[this.settings.postureProfile] || POSTURE_PROFILES.hybrid;
     if (facePresent && headPose) {
+      const isPoseProfile = faceSource === 'pose_profile';
       const relYaw = Math.abs(headPose.yaw - this.baseYaw);
       const relPitch = headPose.pitch - this.basePitch;
-      const limitYaw = this.hasCalibration ? profile.calibratedMaxYaw : profile.maxYaw;
-      const limitMinPitch = this.hasCalibration ? profile.calibratedMinPitch : profile.minPitch;
-      const limitMaxPitch = this.hasCalibration ? profile.calibratedMaxPitch : profile.maxPitch;
+      const limitYaw =
+        (this.hasCalibration ? profile.calibratedMaxYaw : profile.maxYaw) +
+        (isPoseProfile ? 12 : 0);
+      const limitMinPitch =
+        (this.hasCalibration ? profile.calibratedMinPitch : profile.minPitch) -
+        (isPoseProfile ? 8 : 0);
+      const limitMaxPitch =
+        (this.hasCalibration ? profile.calibratedMaxPitch : profile.maxPitch) +
+        (isPoseProfile ? 8 : 0);
 
-      const eyeDrift = Boolean(
-        blendshapes &&
-          ((Number(blendshapes.eyeLookOutLeft ?? 0) > 0.78 &&
-            Number(blendshapes.eyeLookInRight ?? 0) > 0.70) ||
-            (Number(blendshapes.eyeLookOutRight ?? 0) > 0.78 &&
-              Number(blendshapes.eyeLookInLeft ?? 0) > 0.70) ||
-            (Number(blendshapes.eyeLookUpLeft ?? 0) > 0.80 &&
-              Number(blendshapes.eyeLookUpRight ?? 0) > 0.80))
-      );
+      const eyeDrift =
+        !isPoseProfile &&
+        Boolean(
+          blendshapes &&
+            ((Number(blendshapes.eyeLookOutLeft ?? 0) > 0.78 &&
+              Number(blendshapes.eyeLookInRight ?? 0) > 0.70) ||
+              (Number(blendshapes.eyeLookOutRight ?? 0) > 0.78 &&
+                Number(blendshapes.eyeLookInLeft ?? 0) > 0.70) ||
+              (Number(blendshapes.eyeLookUpLeft ?? 0) > 0.80 &&
+                Number(blendshapes.eyeLookUpRight ?? 0) > 0.80))
+        );
 
       const outOfBounds =
         relYaw > limitYaw ||
@@ -745,23 +1103,85 @@ export class FocusSessionEvaluator {
       this._lookAwayStartTs = null;
     }
 
-    // 5. Evaluate Drowsiness ("UYUKLAMA TESPİT EDİLDİ! UYAN!")
+    // 5. Multi-Signal Sleep Sensor ("Uyuma Sensörü" — posture + stillness, never missing eyes alone)
     let drowsyTriggered = false;
-    if (this.settings.drowsinessEnabled && facePresent && blendshapes) {
-      const blinkL = Number(blendshapes.eyeBlinkLeft ?? 0);
-      const blinkR = Number(blendshapes.eyeBlinkRight ?? 0);
-      const pitch = headPose ? headPose.pitch - this.basePitch : 0;
-      const eyesClosed = blinkL > 0.65 && blinkR > 0.65 && pitch > -30;
-      if (eyesClosed) {
+    let sleepProgress = 0;
+    let sleepPostureDetected = false;
+    if (this.settings.drowsinessEnabled) {
+      const headY = poseMetrics?.headY ?? faceMetrics?.centerY ?? null;
+      const headDrop =
+        this.baseFaceY != null && headY != null ? headY - this.baseFaceY : null;
+      const relPitch = headPose ? headPose.pitch - this.basePitch : 0;
+      const relRoll = headPose ? Math.abs(headPose.roll - this.baseRoll) : 0;
+      const blinkL = Number(blendshapes?.eyeBlinkLeft ?? 0);
+      const blinkR = Number(blendshapes?.eyeBlinkRight ?? 0);
+      const eyesClearlyClosed = Boolean(
+        facePresent &&
+          blendshapes &&
+          faceSource !== 'pose_profile' &&
+          blinkL > 0.72 &&
+          blinkR > 0.72
+      );
+
+      const headOnDesk = Boolean(
+        (posePresent || facePresent) &&
+          isStill &&
+          ((poseMetrics &&
+            poseMetrics.shoulderVis >= 0.35 &&
+            poseMetrics.headAboveShoulder <= 0.035 &&
+            (this.baseHeadAboveShoulder == null ||
+              this.baseHeadAboveShoulder - poseMetrics.headAboveShoulder >= 0.065)) ||
+            (headDrop != null && headDrop >= 0.16))
+      );
+
+      const headSlumpedBack = Boolean(
+        facePresent &&
+          headPose &&
+          isStill &&
+          ((eyesClearlyClosed && relPitch >= 16) ||
+            (headPose.pitch >= 20 && relPitch >= 22))
+      );
+
+      const eyesClosedInSleepPosture = Boolean(
+        eyesClearlyClosed &&
+          isStill &&
+          !(relPitch < -25 && (headDrop == null || headDrop < 0.09)) &&
+          (relRoll >= 16 ||
+            relPitch >= 14 ||
+            (headDrop != null && headDrop >= 0.08))
+      );
+
+      const headSideSlumpAsleep = Boolean(
+        facePresent && headPose && isStill && relRoll >= 28
+      );
+
+      sleepPostureDetected = Boolean(
+        headOnDesk || headSlumpedBack || eyesClosedInSleepPosture || headSideSlumpAsleep
+      );
+
+      if (sleepPostureDetected) {
         if (this._drowsyStartTs == null) this._drowsyStartTs = nowMs;
-        if ((nowMs - this._drowsyStartTs) / 1000 >= Number(this.settings.sleepGraceSec ?? 6.0)) {
+        const sleepGraceSec = Math.max(2, Number(this.settings.sleepGraceSec ?? 6.0));
+        const elapsedSleepSec = (nowMs - this._drowsyStartTs) / 1000;
+        sleepProgress = Math.min(1, elapsedSleepSec / sleepGraceSec);
+        const sleepReason = headOnDesk
+          ? 'UYUMA TESPİT EDİLDİ! Başını masaya koyma, uyan ve derse dön!'
+          : headSlumpedBack
+            ? 'UYUMA TESPİT EDİLDİ! Başın geriye düştü, uyan ve derse dön!'
+            : 'UYUMA TESPİT EDİLDİ! Uyan ve derse odaklan!';
+        if (elapsedSleepSec >= sleepGraceSec) {
           drowsyTriggered = true;
+          this._sleepReason = sleepReason;
         }
       } else {
         this._drowsyStartTs = null;
+        this._sleepReason = null;
+        sleepProgress = 0;
       }
     } else {
       this._drowsyStartTs = null;
+      this._sleepReason = null;
+      sleepProgress = 0;
     }
 
     // Determine highest priority active distraction
@@ -787,18 +1207,26 @@ export class FocusSessionEvaluator {
       detectedReason = 'MASADAN AYRILDIN! Çalışma alanına geri dön.';
       detectedCategory = 'absence';
       immediateAlert = true; // absenceGraceSec already elapsed
+    } else if (drowsyTriggered) {
+      detectedReason = this._sleepReason || 'UYUMA TESPİT EDİLDİ! Uyan ve derse odaklan!';
+      detectedCategory = 'drowsiness';
+      immediateAlert = true; // sleepGraceSec already elapsed
     } else if (lookAwayTriggered) {
       detectedReason = 'DERSTEN KOPTUN! KİTAP/EKRANA ODAKLAN';
       detectedCategory = 'look_away';
       immediateAlert = true; // lookAwayGraceSec already elapsed
-    } else if (drowsyTriggered) {
-      detectedReason = 'UYUKLAMA TESPİT EDİLDİ! UYAN!';
-      detectedCategory = 'drowsiness';
-      immediateAlert = true; // sleepGraceSec already elapsed
     } else if (externalAiAlert && externalAiAlert.active) {
-      detectedReason =
-        externalAiAlert.reason || 'YAPAY ZEKA UYARISI: Ders dışı aktivite tespit edildi!';
-      detectedCategory = 'ollama_ai';
+      if (externalAiAlert.category === 'sleep') {
+        if (this.settings.drowsinessEnabled && isStill) {
+          detectedReason =
+            externalAiAlert.reason || 'UYUMA TESPİT EDİLDİ! Uyan ve derse odaklan!';
+          detectedCategory = 'drowsiness';
+        }
+      } else {
+        detectedReason =
+          externalAiAlert.reason || 'YAPAY ZEKA UYARISI: Ders dışı aktivite tespit edildi!';
+        detectedCategory = 'ollama_ai';
+      }
     }
 
     // State Transitions
@@ -873,6 +1301,7 @@ export class FocusSessionEvaluator {
           this._absenceStartTs = null;
           this._lookAwayStartTs = null;
           this._drowsyStartTs = null;
+          this._sleepReason = null;
         }
       }
     }
@@ -966,6 +1395,8 @@ export class FocusSessionEvaluator {
           : null,
       warningProgress,
       distractionDurationSec,
+      sleepProgress,
+      sleepPostureDetected,
       gentleNudge,
       sessionCompleted: false,
       summary: this.getSummary(nowMs)

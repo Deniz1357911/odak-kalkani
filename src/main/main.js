@@ -323,6 +323,7 @@ async function createMainWindow(lanInfo) {
           const logic = await import('/distraction-logic.mjs');
           const lan = await window.odakApi.getLanInfo();
           const modelResp = await fetch('/models/face_landmarker.task', { method: 'HEAD' });
+          const poseModelResp = await fetch('/models/pose_landmarker_lite.task', { method: 'HEAD' });
           const activeWin = await window.odakApi.getActiveWindow();
           const screenRes = await window.odakApi.auditScreen({ runVision: false });
           return {
@@ -331,6 +332,7 @@ async function createMainWindow(lanInfo) {
             hasEvaluator: typeof logic.FocusSessionEvaluator === 'function',
             httpPort: lan.httpPort,
             modelOk: modelResp.ok,
+            poseModelOk: poseModelResp.ok,
             activeWinOk: typeof activeWin === 'object' && activeWin !== null,
             screenAuditOk: typeof screenRes === 'object' && screenRes !== null,
             title: document.title
@@ -344,6 +346,7 @@ async function createMainWindow(lanInfo) {
         !check.hasFilesetResolver ||
         !check.hasEvaluator ||
         !check.modelOk ||
+        !check.poseModelOk ||
         !check.activeWinOk ||
         !check.screenAuditOk
       ) {

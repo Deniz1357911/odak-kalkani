@@ -204,12 +204,15 @@ class OllamaManager {
   async analyzeFrame({ baseUrl, model, imageBase64 }) {
     const cleanBase = String(baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
     const prompt =
-      'Look carefully at this webcam photo of a student at a desk.\n' +
+      'Look carefully at this webcam photo of a student at a desk (the camera may view the student from the front or from a side angle/profile).\n' +
       'Default is distracted=false (studying or normal).\n' +
-      'Set distracted=true ONLY IF you CLEARLY see the person actively holding/playing with a smartphone or a non-study object (like slime, keychain, toy, game controller, snack) in their hands right now.\n' +
-      'Do NOT mistake dark rectangles, notebooks, pens, hands, keyboards, or shadows for a smartphone. Do NOT report absence unless the person is completely gone.\n' +
-      'If the person is sitting normally, looking at the screen/book, writing with a pen, or hands are empty/not clearly holding a distraction, distracted MUST be false.\n' +
-      'Never guess or copy example words. Reply ONLY as valid JSON: {"distracted": boolean, "category": "phone"|"object"|"study", "item": "clearly seen object or none", "reason": "kısa Türkçe açıklama (distracted=false ise boş)"}';
+      'An open book or notebook lying flat or tilted on the desk, seen from the front or side, is normal studying (distracted=false).\n' +
+      'Set distracted=true, category="phone" or "object" ONLY IF you CLEARLY see the person actively holding/playing with a smartphone or a non-study object (like slime, keychain, toy, game controller, snack) in their hands right now.\n' +
+      'Set distracted=true, category="sleep" ONLY IF the student is unmistakably sleeping in a sleeping posture right now (head resting down on desk/arms, or head slumped back/sideways with eyes clearly closed).\n' +
+      'Looking down at a book/notebook, writing, side-angle view, or eyes simply not visible to the camera is NOT sleeping (distracted MUST be false).\n' +
+      'Do NOT mistake dark rectangles, open books, notebooks, pens, hands, keyboards, or shadows for a smartphone. Do NOT report absence unless the person is completely gone.\n' +
+      'If the person is sitting normally, seen from the side, looking at the screen/book, writing with a pen, or hands are empty/not clearly holding a distraction, distracted MUST be false.\n' +
+      'Never guess or copy example words. Reply ONLY as valid JSON: {"distracted": boolean, "category": "phone"|"object"|"sleep"|"study", "item": "clearly seen object or none", "reason": "kısa Türkçe açıklama (distracted=false ise boş)"}';
 
     const data = await requestJson(
       `${cleanBase}/api/generate`,
@@ -246,7 +249,7 @@ class OllamaManager {
       return {
         distracted,
         category,
-        item,
+        item: category === 'sleep' && emptyItem ? '' : item,
         reason: distracted ? String(parsed.reason || '') : ''
       };
     }

@@ -491,3 +491,410 @@ test('slouching or leaning too close emits bad_posture gentleNudge and respects 
   res = ev.evaluateFrame(focusedFrame(6000, { faceMetrics: { centerY: 0.46, eyeDist: 0.10 } }));
   assert.equal(res.gentleNudge.active, false);
 });
+
+test('boxIoU computes disjoint, identical, and overlapping box ratios accurately', () => {
+  const { boxIoU } = logic;
+  const a = { xMin: 0.1, yMin: 0.2, xMax: 0.5, yMax: 0.6 };
+  const b = { xMin: 0.6, yMin: 0.2, xMax: 0.9, yMax: 0.6 };
+  assert.equal(boxIoU(a, b), 0);
+  assert.ok(Math.abs(boxIoU(a, a) - 1) < 1e-6);
+
+  // Overlapping right half of 0.4x0.4 box `a` with shifted 0.4x0.4 box `c`: inter = 0.2*0.4 = 0.08, union = 0.16+0.16-0.08 = 0.24 => 1/3
+  const c = { xMin: 0.3, yMin: 0.2, xMax: 0.7, yMax: 0.6 };
+  assert.ok(Math.abs(boxIoU(a, c) - 1 / 3) < 1e-6);
+});
+
+function makePoseLandmarks({
+  nose = { x: 0.5, y: 0.4, z: -0.15, visibility: 0.95 },
+  eyeL = { x: 0.54, y: 0.36, z: -0.1, visibility: 0.9 },
+  eyeR = { x: 0.46, y: 0.36, z: -0.1, visibility: 0.9 },
+  earL = { x: 0.58, y: 0.38, z: 0.0, visibility: 0.9 },
+  earR = { x: 0.42, y: 0.38, z: 0.0, visibility: 0.9 },
+  mouthL = { x: 0.52, y: 0.44, z: -0.12, visibility: 0.85 },
+  mouthR = { x: 0.48, y: 0.44, z: -0.12, visibility: 0.85 }
+} = {}) {
+  const arr = Array.from({ length: 15 }, (_, idx) => ({
+    x: 0.5,
+    y: 0.4,
+    z: 0,
+    visibility: idx <= 10 ? 0.5 : 0.9
+  }));
+  arr[0] = nose;
+  arr[2] = eyeL;
+  arr[5] = eyeR;
+  arr[7] = earL;
+  arr[8] = earR;
+  arr[9] = mouthL;
+  arr[10] = mouthR;
+  return arr;
+}
+
+test('poseLandmarksToHeadPose and poseLandmarksToHeadData handle frontal, 80-deg side profile, pitch and low-visibility rejection', () => {
+  const { poseLandmarksToHeadPose, poseLandmarksToHeadData } = logic;
+
+  // Frontal world landmarks
+  const frontalWorld = makePoseLandmarks({
+    nose: { x: 0, y: 0, z: -0.15, visibility: 0.95 },
+    eyeL: { x: 0.04, y: -0.04, z: -0.1, visibility: 0.9 },
+    eyeR: { x: -0.04, y: -0.04, z: -0.1, visibility: 0.9 },
+    earL: { x: 0.08, y: 0, z: 0, visibility: 0.9 },
+    earR: { x: -0.08, y: 0, z: 0, visibility: 0.9 }
+  });
+  const frontalPose = poseLandmarksToHeadPose(makePoseLandmarks(), frontalWorld);
+  assert.ok(frontalPose);
+  assert.ok(Math.abs(frontalPose.yaw) < 2);
+  assert.ok(Math.abs(frontalPose.pitch) < 2);
+
+  // ~80-deg side profile facing +X
+  const sideWorld = makePoseLandmarks({
+    nose: { x: 0.14, y: 0, z: -0.025, visibility: 0.95 },
+    earL: { x: 0, y: 0, z: 0, visibility: 0.1 },
+    earR: { x: 0, y: 0, z: 0, visibility: 0.95 },
+    eyeL: { x: 0.08, y: -0.03, z: -0.02, visibility: 0.2 },
+    eyeR: { x: 0.08, y: -0.03, z: -0.02, visibility: 0.9 }
+  });
+  const sideLm = makePoseLandmarks({
+    earL: { x: 0.45, y: 0.38, z: 0, visibility: 0.1 },
+    earR: { x: 0.42, y: 0.38, z: 0, visibility: 0.95 }
+  });
+  const sideData = poseLandmarksToHeadData(sideLm, sideWorld);
+  assert.ok(sideData);
+  assert.ok(sideData.headPose.yaw > 70 && sideData.headPose.yaw < 88, `Expected ~80° yaw, got ${sideData.headPose.yaw}`);
+  assert.equal(sideData.headPose.roll, 0);
+  assert.ok(sideData.faceBox && sideData.mouthBox && sideData.faceMetrics);
+
+  // Looking down at book -> negative pitch
+  const downWorld = makePoseLandmarks({
+    nose: { x: 0, y: 0.09, z: -0.12, visibility: 0.95 },
+    earL: { x: 0.08, y: 0, z: 0, visibility: 0.9 },
+    earR: { x: -0.08, y: 0, z: 0, visibility: 0.9 }
+  });
+  const downPose = poseLandmarksToHeadPose(makePoseLandmarks(), downWorld);
+  assert.ok(downPose.pitch < -25, `Expected negative pitch, got ${downPose.pitch}`);
+
+  // Looking up -> positive pitch
+  const upWorld = makePoseLandmarks({
+    nose: { x: 0, y: -0.09, z: -0.12, visibility: 0.95 },
+    earL: { x: 0.08, y: 0, z: 0, visibility: 0.9 },
+    earR: { x: -0.08, y: 0, z: 0, visibility: 0.9 }
+  });
+  const upPose = poseLandmarksToHeadPose(makePoseLandmarks(), upWorld);
+  assert.ok(upPose.pitch > 25, `Expected positive pitch, got ${upPose.pitch}`);
+
+  // Low nose visibility -> null
+  const occludedLm = makePoseLandmarks({
+    nose: { x: 0.5, y: 0.4, z: 0, visibility: 0.1 }
+  });
+  assert.equal(poseLandmarksToHeadPose(occludedLm, frontalWorld), null);
+});
+
+test('side-profile pose_profile session tolerates jitter, avoids absence when posePresent, and triggers look_away when lifting head', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({
+    postureProfile: 'desk',
+    lookAwayGraceSec: 2.0,
+    absenceGraceSec: 2.0
+  });
+  ev.start(1000);
+
+  // Calibrate at 72 deg side profile reading book at -28 deg pitch
+  assert.equal(ev.calibrate({ yaw: 72, pitch: -28, roll: 0 }, { centerY: 0.4, eyeDist: null }), true);
+
+  // Slight side-profile yaw jitter (+30 deg relative <= calibratedMaxYaw 24 + 12 = 36) should stay MONITORING,
+  // even when objectDetector misses 'person' and only posePresent is true
+  for (let t = 1500; t <= 4500; t += 500) {
+    const res = ev.evaluateFrame({
+      nowMs: t,
+      facePresent: true,
+      faceSource: 'pose_profile',
+      posePresent: true,
+      headPose: { yaw: 102, pitch: -30, roll: 0 },
+      blendshapes: { eyeLookOutLeft: 0.9, eyeLookInRight: 0.9 },
+      objects: []
+    });
+    assert.equal(res.state, SESSION_STATES.MONITORING);
+  }
+
+  // Lifting head sharply upward (+5 deg vs -28 deg = +33 deg > 16 + 8 = 24) triggers look_away
+  ev.evaluateFrame({
+    nowMs: 5000,
+    facePresent: true,
+    faceSource: 'pose_profile',
+    posePresent: true,
+    headPose: { yaw: 72, pitch: 5, roll: 0 },
+    objects: []
+  });
+  const resAway = ev.evaluateFrame({
+    nowMs: 7200,
+    facePresent: true,
+    faceSource: 'pose_profile',
+    posePresent: true,
+    headPose: { yaw: 72, pitch: 5, roll: 0 },
+    objects: []
+  });
+  assert.equal(resAway.state, SESSION_STATES.ALERT);
+  assert.equal(resAway.category, 'look_away');
+});
+
+test('fresh low-confidence side book suppresses false overlapping phone, while stale persisted low-score book does not', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+
+  // Fresh side-angle book at score 0.18 (>= 0.15) suppresses overlapping phone
+  const evFresh = new FocusSessionEvaluator({ phoneMode: 'strict', graceSec: 0.5 });
+  evFresh.start(1000);
+  const freshBookFrames = {
+    objects: [
+      { label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } },
+      { label: 'book', score: 0.18, persisted: false, box: { xMin: 0.35, yMin: 0.55, xMax: 0.65, yMax: 0.85 } },
+      { label: 'cell phone', score: 0.72, box: { xMin: 0.42, yMin: 0.60, xMax: 0.54, yMax: 0.78 } }
+    ],
+    handBoxes: [{ xMin: 0.40, yMin: 0.58, xMax: 0.55, yMax: 0.80 }]
+  };
+  for (let t = 1100; t <= 2500; t += 200) {
+    const res = evFresh.evaluateFrame(focusedFrame(t, freshBookFrames));
+    assert.equal(res.state, SESSION_STATES.MONITORING);
+  }
+
+  // Stale persisted book at score 0.18 (< 0.24) must NOT suppress a real cell phone
+  const evStale = new FocusSessionEvaluator({ phoneMode: 'strict', graceSec: 0.5 });
+  evStale.start(1000);
+  const staleBookFrames = {
+    objects: [
+      { label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } },
+      { label: 'book', score: 0.18, persisted: true, box: { xMin: 0.35, yMin: 0.55, xMax: 0.65, yMax: 0.85 } },
+      { label: 'cell phone', score: 0.72, box: { xMin: 0.42, yMin: 0.60, xMax: 0.54, yMax: 0.78 } }
+    ],
+    handBoxes: [{ xMin: 0.40, yMin: 0.58, xMax: 0.55, yMax: 0.80 }]
+  };
+  evStale.evaluateFrame(focusedFrame(1100, staleBookFrames));
+  evStale.evaluateFrame(focusedFrame(1300, staleBookFrames));
+  evStale.evaluateFrame(focusedFrame(1500, staleBookFrames));
+  const alertRes = evStale.evaluateFrame(focusedFrame(2200, staleBookFrames));
+  assert.equal(alertRes.state, SESSION_STATES.ALERT);
+  assert.equal(alertRes.category, 'phone');
+});
+
+test('extractPoseSleepMetrics detects upright vs desk-collapsed head and returns null without visible shoulders', () => {
+  const { extractPoseSleepMetrics } = logic;
+  const lm = makePoseLandmarks({
+    nose: { x: 0.5, y: 0.34, z: -0.1, visibility: 0.9 },
+    eyeL: { x: 0.53, y: 0.31, z: -0.1, visibility: 0.9 },
+    eyeR: { x: 0.47, y: 0.31, z: -0.1, visibility: 0.9 },
+    earL: { x: 0.56, y: 0.33, z: 0, visibility: 0.9 },
+    earR: { x: 0.44, y: 0.33, z: 0, visibility: 0.9 }
+  });
+  lm[11] = { x: 0.62, y: 0.58, z: 0, visibility: 0.9 };
+  lm[12] = { x: 0.38, y: 0.58, z: 0, visibility: 0.9 };
+
+  const upright = extractPoseSleepMetrics(lm);
+  assert.ok(upright);
+  assert.ok(upright.headAboveShoulder > 0.20, `Expected >0.20, got ${upright.headAboveShoulder}`);
+  assert.equal(upright.headOccluded, false);
+
+  // Head collapsed on desk (head buried down near shoulder level, face landmarks occluded)
+  const collapsedLm = makePoseLandmarks({
+    nose: { x: 0.5, y: 0.59, z: 0, visibility: 0.1 },
+    eyeL: { x: 0.52, y: 0.58, z: 0, visibility: 0.1 },
+    eyeR: { x: 0.48, y: 0.58, z: 0, visibility: 0.1 },
+    earL: { x: 0.54, y: 0.57, z: 0, visibility: 0.1 },
+    earR: { x: 0.46, y: 0.57, z: 0, visibility: 0.1 }
+  });
+  collapsedLm[11] = { x: 0.62, y: 0.58, z: 0, visibility: 0.85 };
+  collapsedLm[12] = { x: 0.38, y: 0.58, z: 0, visibility: 0.85 };
+
+  const collapsed = extractPoseSleepMetrics(collapsedLm);
+  assert.ok(collapsed);
+  assert.ok(collapsed.headAboveShoulder <= 0.02, `Expected <=0.02, got ${collapsed.headAboveShoulder}`);
+  assert.equal(collapsed.headOccluded, true);
+
+  // Missing / low-visibility shoulders -> null
+  collapsedLm[11].visibility = 0.1;
+  collapsedLm[12].visibility = 0.2;
+  assert.equal(extractPoseSleepMetrics(collapsedLm), null);
+});
+
+test('missing eyes or side-profile upright studying never falsely triggers sleep sensor', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ sleepGraceSec: 4.0, absenceGraceSec: 4.0 });
+  ev.start(1000);
+  ev.calibrate(
+    { yaw: 68, pitch: -15, roll: 0 },
+    null,
+    { headX: 0.5, headY: 0.34, shoulderMidY: 0.58, headAboveShoulder: 0.24, shoulderVis: 0.9 }
+  );
+
+  for (let t = 1200; t <= 18000; t += 500) {
+    const res = ev.evaluateFrame({
+      nowMs: t,
+      facePresent: true,
+      faceSource: 'pose_profile',
+      posePresent: true,
+      headPose: { yaw: 68, pitch: -15, roll: 0 },
+      blendshapes: null,
+      poseMetrics: { headX: 0.5, headY: 0.34, shoulderMidY: 0.58, headAboveShoulder: 0.24, shoulderVis: 0.9 },
+      objects: [{ label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } }]
+    });
+    assert.equal(res.state, SESSION_STATES.MONITORING);
+    assert.equal(res.sleepPostureDetected, false);
+    assert.equal(res.sleepProgress, 0);
+  }
+});
+
+test('looking down reading a book at normal height never triggers sleep sensor', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ postureProfile: 'desk', sleepGraceSec: 4.0 });
+  ev.start(1000);
+
+  ev.evaluateFrame(focusedFrame(1100, {
+    headPose: { yaw: 0, pitch: -18, roll: 0 },
+    faceMetrics: { centerY: 0.35, eyeDist: 0.10 },
+    poseMetrics: { headX: 0.5, headY: 0.35, shoulderMidY: 0.58, headAboveShoulder: 0.23, shoulderVis: 0.9 }
+  }));
+  assert.equal(ev.calibrate(), true);
+
+  for (let t = 1500; t <= 12000; t += 500) {
+    const res = ev.evaluateFrame(focusedFrame(t, {
+      headPose: { yaw: 2, pitch: -34, roll: 0 },
+      blendshapes: { eyeBlinkLeft: 0.85, eyeBlinkRight: 0.85 },
+      faceMetrics: { centerY: 0.39, eyeDist: 0.10 },
+      poseMetrics: { headX: 0.5, headY: 0.39, shoulderMidY: 0.58, headAboveShoulder: 0.19, shoulderVis: 0.9 }
+    }));
+    assert.equal(res.state, SESSION_STATES.MONITORING);
+    assert.equal(res.sleepPostureDetected, false);
+  }
+});
+
+test('head collapsed on desk while motionless triggers sleep sensor after sleepGraceSec and recovers on wake-up', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ sleepGraceSec: 5.0, recoverySec: 0.8 });
+  ev.start(1000);
+
+  // Upright baseline
+  ev.evaluateFrame(focusedFrame(1100, {
+    posePresent: true,
+    poseMetrics: { headX: 0.5, headY: 0.34, shoulderMidY: 0.58, headAboveShoulder: 0.24, shoulderVis: 0.9 },
+    faceBox: { xMin: 0.42, yMin: 0.24, xMax: 0.58, yMax: 0.44 }
+  }));
+
+  // Head collapses onto desk (motion frame at t=1600, then motionless from t=2000 onward)
+  const sleepingDesk = (nowMs) => ({
+    nowMs,
+    facePresent: false,
+    posePresent: true,
+    poseMetrics: { headX: 0.5, headY: 0.59, shoulderMidY: 0.58, headAboveShoulder: -0.01, shoulderVis: 0.9, headOccluded: true },
+    handBoxes: [],
+    objects: [{ label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.35, xMax: 0.8, yMax: 0.95 } }]
+  });
+
+  // Transition frame while head is moving down onto desk -> stillness not yet reached
+  let res = ev.evaluateFrame(sleepingDesk(1600));
+  assert.equal(res.sleepPostureDetected, false);
+
+  // Still on desk at t=2000 -> sleep timer starts
+  res = ev.evaluateFrame(sleepingDesk(2000));
+  assert.equal(res.sleepPostureDetected, true);
+  assert.equal(res.state, SESSION_STATES.MONITORING);
+
+  res = ev.evaluateFrame(sleepingDesk(4500));
+  assert.equal(res.sleepPostureDetected, true);
+  assert.ok(Math.abs(res.sleepProgress - 0.5) < 0.05);
+  assert.equal(res.state, SESSION_STATES.MONITORING);
+
+  res = ev.evaluateFrame(sleepingDesk(7100));
+  assert.equal(res.state, SESSION_STATES.ALERT);
+  assert.equal(res.category, 'drowsiness');
+  assert.match(res.reason, /Masaya koyma|UYUMA/i);
+
+  // Wake up -> recovers cleanly
+  ev.evaluateFrame(focusedFrame(7500, {
+    posePresent: true,
+    poseMetrics: { headX: 0.5, headY: 0.34, shoulderMidY: 0.58, headAboveShoulder: 0.24, shoulderVis: 0.9 },
+    faceBox: { xMin: 0.42, yMin: 0.24, xMax: 0.58, yMax: 0.44 }
+  }));
+  res = ev.evaluateFrame(focusedFrame(8400, {
+    posePresent: true,
+    poseMetrics: { headX: 0.5, headY: 0.34, shoulderMidY: 0.58, headAboveShoulder: 0.24, shoulderVis: 0.9 },
+    faceBox: { xMin: 0.42, yMin: 0.24, xMax: 0.58, yMax: 0.44 }
+  }));
+  assert.equal(res.state, SESSION_STATES.MONITORING);
+  assert.equal(res.sleepProgress, 0);
+});
+
+test('active hand or head movement prevents sleep sensor from triggering while writing/adjusting', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ sleepGraceSec: 4.0 });
+  ev.start(1000);
+
+  ev.evaluateFrame(focusedFrame(1100, {
+    posePresent: true,
+    poseMetrics: { headX: 0.5, headY: 0.34, shoulderMidY: 0.58, headAboveShoulder: 0.24, shoulderVis: 0.9 }
+  }));
+
+  // Slumped head position but hand is moving significantly every 0.4s (e.g. writing or adjusting)
+  for (let i = 0; i < 20; i += 1) {
+    const t = 1500 + i * 400;
+    const handX = i % 2 === 0 ? 0.30 : 0.42;
+    const res = ev.evaluateFrame(focusedFrame(t, {
+      posePresent: true,
+      poseMetrics: { headX: 0.5, headY: 0.56, shoulderMidY: 0.58, headAboveShoulder: 0.02, shoulderVis: 0.9 },
+      handBoxes: [{ xMin: handX, yMin: 0.6, xMax: handX + 0.1, yMax: 0.72 }]
+    }));
+    assert.equal(res.state, SESSION_STATES.MONITORING);
+    assert.equal(res.sleepPostureDetected, false);
+  }
+});
+
+test('eyes closed with tilted head OR head slumped back while motionless triggers drowsiness with priority over look_away', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+
+  // Case A: tilted head + closed eyes
+  const evTilt = new FocusSessionEvaluator({ sleepGraceSec: 4.0, lookAwayGraceSec: 2.0 });
+  evTilt.start(1000);
+  evTilt.evaluateFrame(focusedFrame(1100, { headPose: { yaw: 0, pitch: -5, roll: 0 } }));
+  const tiltFrame = (nowMs) => focusedFrame(nowMs, {
+    headPose: { yaw: 0, pitch: -5, roll: 20 },
+    blendshapes: { eyeBlinkLeft: 0.85, eyeBlinkRight: 0.85 }
+  });
+  evTilt.evaluateFrame(tiltFrame(1500));
+  const resTilt = evTilt.evaluateFrame(tiltFrame(5600));
+  assert.equal(resTilt.state, SESSION_STATES.ALERT);
+  assert.equal(resTilt.category, 'drowsiness');
+
+  // Case B: head slumped back while motionless (exceeds lookAway pitch limit too, drowsiness wins!)
+  const evBack = new FocusSessionEvaluator({ postureProfile: 'screen', sleepGraceSec: 4.0, lookAwayGraceSec: 2.0 });
+  evBack.start(1000);
+  evBack.evaluateFrame(focusedFrame(1100, { headPose: { yaw: 0, pitch: 0, roll: 0 } }));
+  const backFrame = (nowMs) => focusedFrame(nowMs, {
+    headPose: { yaw: 0, pitch: 26, roll: 0 },
+    blendshapes: { eyeBlinkLeft: 0.2, eyeBlinkRight: 0.2 }
+  });
+  evBack.evaluateFrame(backFrame(1500));
+  const resBack = evBack.evaluateFrame(backFrame(5600));
+  assert.equal(resBack.state, SESSION_STATES.ALERT);
+  assert.equal(resBack.category, 'drowsiness');
+  assert.match(resBack.reason, /geriye düştü|UYUMA/i);
+});
+
+test('drowsinessEnabled=false disables both posture sleep detection and Ollama sleep alerts', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ drowsinessEnabled: false, sleepGraceSec: 2.0, graceSec: 0 });
+  ev.start(1000);
+
+  ev.evaluateFrame(focusedFrame(1100, {
+    posePresent: true,
+    poseMetrics: { headX: 0.5, headY: 0.34, shoulderMidY: 0.58, headAboveShoulder: 0.24, shoulderVis: 0.9 }
+  }));
+
+  for (let t = 1500; t <= 6000; t += 500) {
+    const res = ev.evaluateFrame({
+      nowMs: t,
+      facePresent: false,
+      posePresent: true,
+      poseMetrics: { headX: 0.5, headY: 0.59, shoulderMidY: 0.58, headAboveShoulder: -0.01, shoulderVis: 0.9 },
+      externalAiAlert: { active: true, category: 'sleep', reason: 'Masada uyuyor' },
+      objects: [{ label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.3, xMax: 0.8, yMax: 0.9 } }]
+    });
+    assert.equal(res.state, SESSION_STATES.MONITORING);
+    assert.equal(res.sleepPostureDetected, false);
+  }
+});

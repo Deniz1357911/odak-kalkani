@@ -100,6 +100,8 @@ const absenceGraceRange = document.getElementById('absenceGraceRange');
 const absenceGraceVal = document.getElementById('absenceGraceVal');
 const lookAwayGraceRange = document.getElementById('lookAwayGraceRange');
 const lookAwayGraceVal = document.getElementById('lookAwayGraceVal');
+const sleepGraceRange = document.getElementById('sleepGraceRange');
+const sleepGraceVal = document.getElementById('sleepGraceVal');
 const confidenceRange = document.getElementById('confidenceRange');
 const confidenceVal = document.getElementById('confidenceVal');
 
@@ -250,6 +252,10 @@ function applySettingsToUi() {
   absenceGraceVal.textContent = `${Number(settings.absenceGraceSec).toFixed(1)} sn`;
   lookAwayGraceRange.value = settings.lookAwayGraceSec;
   lookAwayGraceVal.textContent = `${Number(settings.lookAwayGraceSec).toFixed(1)} sn`;
+  const sleepGrace = Number(settings.sleepGraceSec ?? 6.0);
+  sleepGraceRange.value = sleepGrace;
+  sleepGraceVal.textContent = `${sleepGrace.toFixed(1)} sn`;
+  sleepGraceRange.disabled = !drowsinessToggle.checked;
   confidenceRange.value = settings.confidenceThreshold;
   confidenceVal.textContent = `%${Math.round(Number(settings.confidenceThreshold) * 100)}`;
 
@@ -745,7 +751,16 @@ function updateSessionUi(evalRes) {
   } else if (evalRes.state === SESSION_STATES.MONITORING) {
     statusPill.textContent = 'Odaklanıyor';
     statusPill.className = 'status-pill focus';
-    warningMeterWrap.classList.add('hidden');
+    const sleepPctVal = Number(evalRes.sleepProgress || 0);
+    if (sleepPctVal >= 0.12) {
+      warningMeterWrap.classList.remove('hidden');
+      warningMeterLabel.textContent = 'Uyuma pozisyonu algılandı — uyan!';
+      const pct = Math.round(sleepPctVal * 100);
+      warningMeterPct.textContent = `${pct}%`;
+      warningMeterFill.style.width = `${pct}%`;
+    } else {
+      warningMeterWrap.classList.add('hidden');
+    }
   } else if (evalRes.state === SESSION_STATES.PAUSED) {
     statusPill.textContent = 'Duraklatıldı';
     statusPill.className = 'status-pill warning';
@@ -818,14 +833,31 @@ async function runOllamaSnapshot(src) {
     });
     const timeStr = new Date().toLocaleTimeString('tr-TR');
     if (res && res.distracted) {
-      const itemText = res.item && res.item !== 'yok' && res.item !== 'none' ? ` (${res.item})` : '';
-      const reason = res.reason || `${res.item || 'Ders dışı aktivite'} algılandı`;
-      ollamaLastResult.textContent = `[${timeStr}] Dikkat dağınıklığı${itemText}: ${reason}`;
-      activeOllamaAlert = {
-        active: true,
-        reason: `YAPAY ZEKA UYARISI${itemText.toUpperCase()}: ${reason}`
-      };
-      activeOllamaAlertAt = Date.now();
+      if (res.category === 'sleep') {
+        if (!settings.drowsinessEnabled) {
+          ollamaLastResult.textContent = `[${timeStr}] Odaklanıyor (uyuma sensörü kapalı)`;
+          activeOllamaAlert = null;
+          activeOllamaAlertAt = 0;
+        } else {
+          const reason = res.reason || 'Uyuma pozisyonu algılandı, uyan!';
+          ollamaLastResult.textContent = `[${timeStr}] Uyuma Sensörü: ${reason}`;
+          activeOllamaAlert = {
+            active: true,
+            category: 'sleep',
+            reason: `UYUMA TESPİT EDİLDİ! ${reason}`
+          };
+          activeOllamaAlertAt = Date.now();
+        }
+      } else {
+        const itemText = res.item && res.item !== 'yok' && res.item !== 'none' ? ` (${res.item})` : '';
+        const reason = res.reason || `${res.item || 'Ders dışı aktivite'} algılandı`;
+        ollamaLastResult.textContent = `[${timeStr}] Dikkat dağınıklığı${itemText}: ${reason}`;
+        activeOllamaAlert = {
+          active: true,
+          reason: `YAPAY ZEKA UYARISI${itemText.toUpperCase()}: ${reason}`
+        };
+        activeOllamaAlertAt = Date.now();
+      }
     } else {
       ollamaLastResult.textContent = `[${timeStr}] Odaklanıyor (${res?.reason || 'normal'})`;
       activeOllamaAlert = null;
@@ -1058,6 +1090,9 @@ function runDetectionTick() {
         if (frameResult.facePresent && frameResult.faceMetrics) {
           evaluator.lastValidFaceMetrics = frameResult.faceMetrics;
         }
+        if (frameResult.poseMetrics) {
+          evaluator.lastValidPoseMetrics = frameResult.poseMetrics;
+        }
       }
     } catch (err) {
       console.warn('Kare işleme hatası:', err);
@@ -1108,6 +1143,23 @@ function bindEvents() {
     lastScreenVisionAt = 0;
     evaluator.updateSettings(settings);
     evaluator.start(Date.now());
+    if (
+      !evaluator.hasCalibration &&
+      lastFrameResult?.facePresent &&
+      lastFrameResult?.headPose &&
+      (lastFrameResult.faceSource === 'pose_profile' ||
+        Math.abs(lastFrameResult.headPose.yaw) >= 30)
+    ) {
+      evaluator.calibrate(
+        lastFrameResult.headPose,
+        lastFrameResult.faceMetrics,
+        lastFrameResult.poseMetrics || evaluator.lastValidPoseMetrics
+      );
+      calibrateBtn.textContent = 'Yan Profil Otomatik Kalibre Edildi ✓';
+      setTimeout(() => {
+        calibrateBtn.textContent = 'Mevcut Duruşumu Normal Say';
+      }, 2200);
+    }
     lastRenderedLogCount = -1;
     startBtn.disabled = true;
     pauseBtn.disabled = false;
@@ -1146,7 +1198,8 @@ function bindEvents() {
   calibrateBtn.addEventListener('click', () => {
     const ok = evaluator.calibrate(
       lastFrameResult?.headPose || evaluator.lastValidPose,
-      lastFrameResult?.faceMetrics || evaluator.lastValidFaceMetrics
+      lastFrameResult?.faceMetrics || evaluator.lastValidFaceMetrics,
+      lastFrameResult?.poseMetrics || evaluator.lastValidPoseMetrics
     );
     calibrateBtn.textContent = ok ? 'Duruş Kalibre Edildi ✓' : 'Yüz Algılanamadı!';
     setTimeout(() => {
@@ -1291,9 +1344,15 @@ function bindEvents() {
     el.addEventListener('change', syncCategories)
   );
 
-  drowsinessToggle.addEventListener('change', () =>
-    savePartialSettings({ drowsinessEnabled: drowsinessToggle.checked })
-  );
+  drowsinessToggle.addEventListener('change', () => {
+    const enabled = drowsinessToggle.checked;
+    sleepGraceRange.disabled = !enabled;
+    if (!enabled && activeOllamaAlert?.category === 'sleep') {
+      activeOllamaAlert = null;
+      activeOllamaAlertAt = 0;
+    }
+    savePartialSettings({ drowsinessEnabled: enabled });
+  });
 
   gentleNudgeEnabledToggle.addEventListener('change', async () => {
     await savePartialSettings({ gentleNudgeEnabled: gentleNudgeEnabledToggle.checked });
@@ -1332,6 +1391,13 @@ function bindEvents() {
   });
   lookAwayGraceRange.addEventListener('change', () =>
     savePartialSettings({ lookAwayGraceSec: Number(lookAwayGraceRange.value) })
+  );
+
+  sleepGraceRange.addEventListener('input', () => {
+    sleepGraceVal.textContent = `${Number(sleepGraceRange.value).toFixed(1)} sn`;
+  });
+  sleepGraceRange.addEventListener('change', () =>
+    savePartialSettings({ sleepGraceSec: Number(sleepGraceRange.value) })
   );
 
   confidenceRange.addEventListener('input', () => {
