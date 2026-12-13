@@ -1,0 +1,54 @@
+{
+  "name": "odak-kalkani",
+  "version": "1.0.0",
+  "description": "OdakKalkanı - Yapay zeka destekli yerel ders odaklanma ve dikkat dağınıklığı uyarı masaüstü uygulaması",
+  "author": "Deniz",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "download-models": "node scripts/download-models.js",
+    "download-adb": "node scripts/download-adb.js",
+    "build:win": "electron-builder --win",
+    "test": "node --test tests/*.test.js"
+  },
+  "build": {
+    "appId": "com.deniz.odakkalkani",
+    "productName": "OdakKalkanı",
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      { "from": "models", "to": "models" },
+      { "from": "tools/platform-tools", "to": "tools/platform-tools" },
+      { "from": "assets", "to": "assets" },
+      { "from": "node_modules/@mediapipe/tasks-vision", "to": "mediapipe" }
+    ],
+    "win": {
+      "icon": "assets/app-icon.ico",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "OdakKalkanı",
+      "artifactName": "OdakKalkani-Setup-${version}.exe"
+    }
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "latest",
+    "qrcode": "latest",
+    "selfsigned": "latest",
+    "ws": "latest"
+  },
+  "devDependencies": {
+    "electron": "latest",
+    "electron-builder": "^26.18.0"
+  }
+}

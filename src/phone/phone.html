@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#090d16" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>OdakKalkanı — Telefon Kamerası</title>
+  <link rel="stylesheet" href="/phone.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="statusDot"></span>
+        <span>OdakKalkanı Kamera</span>
+        <span class="badge hidden" id="modeBadge">USB Kablo</span>
+      </div>
+      <span class="badge" id="statusText">Bağlı Değil</span>
+    </header>
+
+    <main class="main">
+      <div class="preview-wrap">
+        <video id="video" autoplay playsinline muted></video>
+        <div class="preview-overlay">
+          <span id="fpsChip">0 FPS</span>
+          <span id="resChip">-</span>
+        </div>
+      </div>
+
+      <section class="controls">
+        <div class="row">
+          <label for="pinInput">Eşleştirme PIN</label>
+          <input id="pinInput" type="text" inputmode="numeric" maxlength="6" placeholder="6 haneli PIN" />
+        </div>
+
+        <div class="grid-2">
+          <div class="row">
+            <label for="facingSelect">Kamera Yönü</label>
+            <select id="facingSelect">
+              <option value="environment">Arka Kamera</option>
+              <option value="user">Ön Kamera</option>
+            </select>
+          </div>
+          <div class="row">
+            <label for="resSelect">Çözünürlük</label>
+            <select id="resSelect">
+              <option value="640x480">480p (Hızlı)</option>
+              <option value="960x540" selected>540p (Dengeli)</option>
+              <option value="1280x720">720p (Net)</option>
+              <option value="1920x1080">1080p (Full HD)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="row">
+            <label for="fpsSelect">Kare Hızı</label>
+            <select id="fpsSelect">
+              <option value="8">8 FPS</option>
+              <option value="12" selected>12 FPS</option>
+              <option value="15">15 FPS</option>
+              <option value="30">30 FPS</option>
+              <option value="60">60 FPS</option>
+            </select>
+          </div>
+          <div class="row">
+            <label for="qualitySelect">JPEG Kalitesi</label>
+            <select id="qualitySelect">
+              <option value="0.6">Orta (%60)</option>
+              <option value="0.72" selected>İyi (%72)</option>
+              <option value="0.85">Yüksek (%85)</option>
+              <option value="1.0">Maksimum (%100)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="toggleBtn" class="btn primary">Kamerayı Başlat</button>
+          <button id="dimBtn" class="btn secondary" disabled>Ekranı Karart (Pil Tasarrufu)</button>
+        </div>
+
+        <p class="hint" id="hintText">
+          Telefonu masanı görecek şekilde sabitle. Başlattıktan sonra ekranı karartarak pil tasarrufu yapabilirsin.
+        </p>
+      </section>
+    </main>
+  </div>
+
+  <div id="dimOverlay" class="dim-overlay hidden">
+    <div class="dim-indicator">
+      <span class="dim-dot"></span>
+      <span>Yayın Aktif</span>
+    </div>
+    <p class="dim-wake">Uyanmak için ekrana çift dokun</p>
+  </div>
+
+  <script src="/phone.js"></script>
+</body>
+</html>

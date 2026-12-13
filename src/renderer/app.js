@@ -1,0 +1,1363 @@
+import {
+  DEFAULT_SETTINGS,
+  FocusSessionEvaluator,
+  SESSION_STATES
+} from './distraction-logic.mjs';
+import { VisionEngine } from './vision-engine.mjs';
+import { AlarmAudioEngine } from './audio-alarm.mjs';
+
+const api = window.odakApi;
+
+// DOM refs
+const statusPill = document.getElementById('statusPill');
+const timerLabel = document.getElementById('timerLabel');
+const timerValue = document.getElementById('timerValue');
+const startBtn = document.getElementById('startBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+const stopBtn = document.getElementById('stopBtn');
+
+const stageFrame = document.getElementById('stageFrame');
+const previewCanvas = document.getElementById('previewCanvas');
+const previewCtx = previewCanvas.getContext('2d', { alpha: false });
+const cameraPlaceholder = document.getElementById('cameraPlaceholder');
+const placeholderText = document.getElementById('placeholderText');
+const stageAlertBanner = document.getElementById('stageAlertBanner');
+const stageAlertText = document.getElementById('stageAlertText');
+const fpsBadge = document.getElementById('fpsBadge');
+const modelBadge = document.getElementById('modelBadge');
+const focusScoreBadge = document.getElementById('focusScoreBadge');
+
+const calibrateBtn = document.getElementById('calibrateBtn');
+const resetCalibrateBtn = document.getElementById('resetCalibrateBtn');
+const showAiOverlayToggle = document.getElementById('showAiOverlayToggle');
+const warningMeterWrap = document.getElementById('warningMeterWrap');
+const warningMeterLabel = document.getElementById('warningMeterLabel');
+const warningMeterPct = document.getElementById('warningMeterPct');
+const warningMeterFill = document.getElementById('warningMeterFill');
+
+const webcamVideo = document.getElementById('webcamVideo');
+const mjpegImg = document.getElementById('mjpegImg');
+
+// Tabs
+const tabBtns = document.querySelectorAll('.tab-btn');
+const tabContents = document.querySelectorAll('.tab-content');
+
+// Session & Camera controls
+const modeBtns = document.querySelectorAll('.seg-btn');
+const timedOptions = document.getElementById('timedOptions');
+const presetChips = document.querySelectorAll('.chip-btn');
+const customMinutesInput = document.getElementById('customMinutesInput');
+const camSrcBtns = document.querySelectorAll('.cam-src-btn');
+const srcWebcamBox = document.getElementById('srcWebcamBox');
+const srcUsbPhoneBox = document.getElementById('srcUsbPhoneBox');
+const srcPhoneBox = document.getElementById('srcPhoneBox');
+const srcMjpegBox = document.getElementById('srcMjpegBox');
+const webcamSelect = document.getElementById('webcamSelect');
+const webcamQualitySelect = document.getElementById('webcamQualitySelect');
+const refreshWebcamsBtn = document.getElementById('refreshWebcamsBtn');
+
+// USB Phone controls
+const usbPhoneDot = document.getElementById('usbPhoneDot');
+const usbDeviceStatusText = document.getElementById('usbDeviceStatusText');
+const usbPhoneFpsText = document.getElementById('usbPhoneFpsText');
+const usbDeviceSelect = document.getElementById('usbDeviceSelect');
+const scanUsbBtn = document.getElementById('scanUsbBtn');
+const openOnPhoneBtn = document.getElementById('openOnPhoneBtn');
+const usbPhoneUrlInput = document.getElementById('usbPhoneUrlInput');
+const copyUsbUrlBtn = document.getElementById('copyUsbUrlBtn');
+
+// LAN Phone controls
+const lanIpSelect = document.getElementById('lanIpSelect');
+const phoneQrImg = document.getElementById('phoneQrImg');
+const phonePinCode = document.getElementById('phonePinCode');
+const regenPinBtn = document.getElementById('regenPinBtn');
+const phoneUrlInput = document.getElementById('phoneUrlInput');
+const copyPhoneUrlBtn = document.getElementById('copyPhoneUrlBtn');
+const phoneConnDot = document.getElementById('phoneConnDot');
+const phoneConnText = document.getElementById('phoneConnText');
+const phoneFpsText = document.getElementById('phoneFpsText');
+const mjpegUrlInput = document.getElementById('mjpegUrlInput');
+const connectMjpegBtn = document.getElementById('connectMjpegBtn');
+
+// Detection & Alarm controls
+const phoneModeSelect = document.getElementById('phoneModeSelect');
+const postureProfileSelect = document.getElementById('postureProfileSelect');
+const catPhone = document.getElementById('catPhone');
+const catElectronics = document.getElementById('catElectronics');
+const catSnacks = document.getElementById('catSnacks');
+const catDrinks = document.getElementById('catDrinks');
+const catToys = document.getElementById('catToys');
+const drowsinessToggle = document.getElementById('drowsinessToggle');
+
+const graceSecRange = document.getElementById('graceSecRange');
+const graceSecVal = document.getElementById('graceSecVal');
+const absenceGraceRange = document.getElementById('absenceGraceRange');
+const absenceGraceVal = document.getElementById('absenceGraceVal');
+const lookAwayGraceRange = document.getElementById('lookAwayGraceRange');
+const lookAwayGraceVal = document.getElementById('lookAwayGraceVal');
+const confidenceRange = document.getElementById('confidenceRange');
+const confidenceVal = document.getElementById('confidenceVal');
+
+const alarmSoundSelect = document.getElementById('alarmSoundSelect');
+const pickAlarmFileBtn = document.getElementById('pickAlarmFileBtn');
+const customAlarmPathLabel = document.getElementById('customAlarmPathLabel');
+const alarmVolumeRange = document.getElementById('alarmVolumeRange');
+const alarmVolumeVal = document.getElementById('alarmVolumeVal');
+const overlayClickThroughToggle = document.getElementById('overlayClickThroughToggle');
+const testAlarmBtn = document.getElementById('testAlarmBtn');
+
+// Ollama controls
+const ollamaDot = document.getElementById('ollamaDot');
+const ollamaStatusText = document.getElementById('ollamaStatusText');
+const ollamaEnabledToggle = document.getElementById('ollamaEnabledToggle');
+const startOllamaBtn = document.getElementById('startOllamaBtn');
+const refreshOllamaBtn = document.getElementById('refreshOllamaBtn');
+const testOllamaBtn = document.getElementById('testOllamaBtn');
+const ollamaModelSelect = document.getElementById('ollamaModelSelect');
+const ollamaUrlInput = document.getElementById('ollamaUrlInput');
+const ollamaIntervalRange = document.getElementById('ollamaIntervalRange');
+const ollamaIntervalVal = document.getElementById('ollamaIntervalVal');
+const ollamaLastResult = document.getElementById('ollamaLastResult');
+
+// Screen Auditor controls
+const screenAuditDot = document.getElementById('screenAuditDot');
+const screenAuditStatusText = document.getElementById('screenAuditStatusText');
+const screenMonitorEnabledToggle = document.getElementById('screenMonitorEnabledToggle');
+const screenWhitelistInput = document.getElementById('screenWhitelistInput');
+const screenIntervalRange = document.getElementById('screenIntervalRange');
+const screenIntervalVal = document.getElementById('screenIntervalVal');
+const testScreenAuditBtn = document.getElementById('testScreenAuditBtn');
+const screenActiveWinText = document.getElementById('screenActiveWinText');
+
+// History & Logs
+const statFocused = document.getElementById('statFocused');
+const statDistracted = document.getElementById('statDistracted');
+const statAlerts = document.getElementById('statAlerts');
+const liveLogList = document.getElementById('liveLogList');
+const historyList = document.getElementById('historyList');
+const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+
+// Engines & State
+let settings = { ...DEFAULT_SETTINGS };
+const evaluator = new FocusSessionEvaluator(settings);
+const vision = new VisionEngine();
+const alarm = new AlarmAudioEngine();
+
+let lanInfo = null;
+let desktopWs = null;
+let webcamStream = null;
+let phoneBitmap = null;
+const phoneFrameCanvas = document.createElement('canvas');
+const phoneFrameCtx = phoneFrameCanvas.getContext('2d', { alpha: false });
+const ollamaCanvas = document.createElement('canvas');
+const ollamaCtx = ollamaCanvas.getContext('2d', { alpha: false });
+
+let mjpegActive = false;
+let fpsFrames = 0;
+let lastFpsTick = performance.now();
+let lastOverlayActive = false;
+let lastRenderedLogCount = -1;
+let isTestingAlarm = false;
+let testAlarmTimer = null;
+
+let lastFrameResult = null;
+let lastOllamaCheckAt = 0;
+let ollamaInFlight = false;
+let activeOllamaAlert = null;
+let lastScreenRuleAt = 0;
+let lastScreenVisionAt = 0;
+let screenAuditInFlight = false;
+let activeScreenAlert = null;
+
+function isPhoneStreamSource() {
+  return settings.cameraSource === 'phone' || settings.cameraSource === 'usb-phone';
+}
+
+function formatMmSs(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+function showPlaceholder(msg) {
+  placeholderText.textContent = msg;
+  cameraPlaceholder.classList.remove('hidden');
+}
+
+function hidePlaceholder() {
+  cameraPlaceholder.classList.add('hidden');
+}
+
+async function savePartialSettings(partial) {
+  settings = await api.saveSettings(partial);
+  evaluator.updateSettings(settings);
+  alarm.configure({
+    soundType: settings.alarmSound,
+    volume: settings.alarmVolume
+  });
+}
+
+function applySettingsToUi() {
+  modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === settings.sessionMode));
+  timedOptions.classList.toggle('hidden', settings.sessionMode !== 'timed');
+  customMinutesInput.value = settings.durationMinutes;
+  presetChips.forEach((c) =>
+    c.classList.toggle('active', Number(c.dataset.min) === Number(settings.durationMinutes))
+  );
+  updateIdleTimerDisplay();
+
+  camSrcBtns.forEach((b) => b.classList.toggle('active', b.dataset.src === settings.cameraSource));
+  srcWebcamBox.classList.toggle('hidden', settings.cameraSource !== 'webcam');
+  srcUsbPhoneBox.classList.toggle('hidden', settings.cameraSource !== 'usb-phone');
+  srcPhoneBox.classList.toggle('hidden', settings.cameraSource !== 'phone');
+  srcMjpegBox.classList.toggle('hidden', settings.cameraSource !== 'mjpeg');
+
+  webcamQualitySelect.value = settings.webcamQuality || '1080p60';
+  mjpegUrlInput.value = settings.mjpegUrl || '';
+  phoneModeSelect.value = settings.phoneMode;
+  postureProfileSelect.value = settings.postureProfile;
+  catPhone.checked = Boolean(settings.categories.phone);
+  catElectronics.checked = Boolean(settings.categories.electronics);
+  catSnacks.checked = Boolean(settings.categories.snacks);
+  catDrinks.checked = Boolean(settings.categories.drinks);
+  catToys.checked = Boolean(settings.categories.toysAndOther);
+  drowsinessToggle.checked = Boolean(settings.drowsinessEnabled);
+
+  graceSecRange.value = settings.graceSec;
+  graceSecVal.textContent = `${Number(settings.graceSec).toFixed(1)} sn`;
+  absenceGraceRange.value = settings.absenceGraceSec;
+  absenceGraceVal.textContent = `${Number(settings.absenceGraceSec).toFixed(1)} sn`;
+  lookAwayGraceRange.value = settings.lookAwayGraceSec;
+  lookAwayGraceVal.textContent = `${Number(settings.lookAwayGraceSec).toFixed(1)} sn`;
+  confidenceRange.value = settings.confidenceThreshold;
+  confidenceVal.textContent = `%${Math.round(Number(settings.confidenceThreshold) * 100)}`;
+
+  alarmSoundSelect.value = settings.alarmSound;
+  alarmVolumeRange.value = settings.alarmVolume;
+  alarmVolumeVal.textContent = `%${Math.round(Number(settings.alarmVolume) * 100)}`;
+  customAlarmPathLabel.textContent = settings.customAlarmPath
+    ? `Seçili dosya: ${settings.customAlarmPath}`
+    : 'Özel dosya seçilmedi.';
+  overlayClickThroughToggle.checked = settings.overlayClickThrough !== false;
+  showAiOverlayToggle.checked = settings.showAiOverlay !== false;
+
+  ollamaEnabledToggle.checked = Boolean(settings.ollamaEnabled);
+  ollamaUrlInput.value = settings.ollamaUrl || 'http://127.0.0.1:11434';
+  const interval = Number(settings.ollamaIntervalSec || 4);
+  ollamaIntervalRange.value = interval;
+  ollamaIntervalVal.textContent = `${interval} sn`;
+
+  screenMonitorEnabledToggle.checked = settings.screenMonitorEnabled !== false;
+  screenWhitelistInput.value = settings.screenWhitelist || '';
+  const scrInterval = Number(settings.screenCheckIntervalSec || 7);
+  screenIntervalRange.value = scrInterval;
+  screenIntervalVal.textContent = `${scrInterval} sn`;
+  updateScreenModeStatusText();
+}
+
+function updateScreenModeStatusText() {
+  if (!settings.screenMonitorEnabled) {
+    screenAuditDot.className = 'badge-dot';
+    screenAuditStatusText.textContent = 'Monitör denetimi kapalı';
+  } else if (settings.postureProfile === 'desk') {
+    screenAuditDot.className = 'badge-dot';
+    screenAuditStatusText.textContent = 'Defter / Kitap modunda pasif';
+  } else {
+    screenAuditDot.className = 'badge-dot connected';
+    screenAuditStatusText.textContent = 'Monitör denetimi hazır (Hibrit / Ekran)';
+  }
+}
+
+function updateIdleTimerDisplay() {
+  if (evaluator.state !== SESSION_STATES.IDLE && evaluator.state !== SESSION_STATES.COMPLETED) {
+    return;
+  }
+  if (settings.sessionMode === 'timed') {
+    timerLabel.textContent = 'Kalan Süre';
+    timerValue.textContent = formatMmSs(Number(settings.durationMinutes || 25) * 60 * 1000);
+  } else {
+    timerLabel.textContent = 'Geçen Süre';
+    timerValue.textContent = '00:00';
+  }
+}
+
+function renderLanInfo(info) {
+  if (!info) return;
+  lanInfo = info;
+  phoneQrImg.src = info.qrDataUrl;
+  phonePinCode.textContent = info.pin;
+  phoneUrlInput.value = info.phoneUrl;
+  usbPhoneUrlInput.value = info.usbPhoneUrl || '';
+
+  lanIpSelect.innerHTML = '';
+  const list = info.interfaces?.length
+    ? info.interfaces
+    : [{ name: 'Yerel', address: '127.0.0.1' }];
+  for (const iface of list) {
+    const opt = document.createElement('option');
+    opt.value = iface.address;
+    opt.textContent = `${iface.address} (${iface.name})`;
+    if (iface.address === info.selectedIp) opt.selected = true;
+    lanIpSelect.appendChild(opt);
+  }
+  updatePhoneStatusUi(info.phoneStatus);
+}
+
+function updatePhoneStatusUi(status) {
+  if (!status) return;
+  if (status.connected) {
+    phoneConnDot.className = 'badge-dot connected';
+    phoneConnText.textContent = 'Telefon bağlı — Canlı yayın aktif';
+    phoneFpsText.textContent = `${status.fps || 0} FPS`;
+
+    usbPhoneDot.className = 'badge-dot connected';
+    usbPhoneFpsText.textContent = `${status.fps || 0} FPS`;
+
+    if (isPhoneStreamSource()) {
+      hidePlaceholder();
+    }
+  } else {
+    phoneConnDot.className = 'badge-dot';
+    phoneConnText.textContent = 'Telefon bağlantısı bekleniyor';
+    phoneFpsText.textContent = '';
+
+    usbPhoneDot.className = 'badge-dot';
+    usbPhoneFpsText.textContent = '';
+
+    if (settings.cameraSource === 'phone') {
+      showPlaceholder('Telefon bağlantısı bekleniyor. QR kodu okutarak telefon kamerasını başlat.');
+    } else if (settings.cameraSource === 'usb-phone') {
+      showPlaceholder('USB telefon yayını bekleniyor. "Telefonda Kamerayı Aç" butonuna bas.');
+    }
+  }
+}
+
+async function refreshUsbStatus() {
+  usbDeviceStatusText.textContent = 'USB cihaz taranıyor...';
+  try {
+    const res = await api.getUsbStatus();
+    if (res.usbPhoneUrl) {
+      usbPhoneUrlInput.value = res.usbPhoneUrl;
+    }
+    usbDeviceSelect.innerHTML = '';
+    const devices = res.devices || [];
+
+    if (!res.adbAvailable) {
+      usbDeviceStatusText.textContent = 'ADB aracı bulunamadı (npm run download-adb).';
+      openOnPhoneBtn.disabled = true;
+      return;
+    }
+
+    if (devices.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'USB ile bağlı telefon bulunamadı';
+      usbDeviceSelect.appendChild(opt);
+      usbDeviceStatusText.textContent = 'Telefon bağlı değil veya USB Hata Ayıklama kapalı.';
+      openOnPhoneBtn.disabled = true;
+      return;
+    }
+
+    let hasReady = false;
+    for (const dev of devices) {
+      const opt = document.createElement('option');
+      opt.value = dev.serial;
+      const stateLabel =
+        dev.state === 'device'
+          ? 'Hazır'
+          : dev.state === 'unauthorized'
+            ? 'Telefonda Onay Bekliyor'
+            : dev.state;
+      opt.textContent = `${dev.model} (${stateLabel})`;
+      if (dev.state === 'device') hasReady = true;
+      usbDeviceSelect.appendChild(opt);
+    }
+
+    if (hasReady && res.tunnel?.ok) {
+      usbDeviceStatusText.textContent = 'USB tüneli kuruldu — Yayın başlatmaya hazır';
+      openOnPhoneBtn.disabled = false;
+    } else if (hasReady) {
+      usbDeviceStatusText.textContent = `Tünel hatası: ${res.tunnel?.error || 'Bilinmiyor'}`;
+      openOnPhoneBtn.disabled = false;
+    } else {
+      usbDeviceStatusText.textContent = 'Telefon ekranında "USB Hata Ayıklamaya İzin Ver" uyarısını onayla.';
+      openOnPhoneBtn.disabled = true;
+    }
+  } catch (err) {
+    usbDeviceStatusText.textContent = `USB tarama hatası: ${err.message}`;
+  }
+}
+
+async function refreshOllamaStatus() {
+  try {
+    const status = await api.getOllamaStatus(settings.ollamaUrl);
+    ollamaModelSelect.innerHTML = '';
+
+    if (status.running) {
+      ollamaDot.className = 'badge-dot connected';
+      const list = status.visionModels?.length ? status.visionModels : status.models || [];
+      ollamaStatusText.textContent =
+        list.length > 0
+          ? `Ollama Hazır (${list.length} model)`
+          : 'Ollama Çalışıyor (Model yüklenmedi)';
+
+      const unique = Array.from(new Set([...list, settings.ollamaModel].filter(Boolean)));
+      for (const m of unique) {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = m;
+        if (m === settings.ollamaModel) opt.selected = true;
+        ollamaModelSelect.appendChild(opt);
+      }
+      if (status.visionModels?.length && !status.visionModels.includes(settings.ollamaModel)) {
+        settings.ollamaModel = status.visionModels[0];
+        ollamaModelSelect.value = settings.ollamaModel;
+        await savePartialSettings({ ollamaModel: settings.ollamaModel });
+      }
+    } else {
+      ollamaDot.className = 'badge-dot';
+      ollamaStatusText.textContent = 'Ollama Kapalı (Başlat butonuna bas)';
+      const opt = document.createElement('option');
+      opt.value = settings.ollamaModel || 'qwen2.5vl:3b';
+      opt.textContent = settings.ollamaModel || 'qwen2.5vl:3b';
+      ollamaModelSelect.appendChild(opt);
+    }
+  } catch (err) {
+    ollamaDot.className = 'badge-dot';
+    ollamaStatusText.textContent = `Ollama kontrol hatası: ${err.message}`;
+  }
+}
+
+function getWebcamConstraints() {
+  const quality = settings.webcamQuality || '1080p60';
+  let videoCfg;
+  if (quality === '720p30') {
+    videoCfg = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } };
+  } else if (quality === '1080p30') {
+    videoCfg = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } };
+  } else {
+    videoCfg = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, max: 60 } };
+  }
+  if (settings.selectedWebcamId) {
+    videoCfg.deviceId = { exact: settings.selectedWebcamId };
+  }
+  return { audio: false, video: videoCfg };
+}
+
+async function listWebcams() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter((d) => d.kind === 'videoinput');
+    webcamSelect.innerHTML = '';
+    if (cams.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'Kamera bulunamadı';
+      webcamSelect.appendChild(opt);
+      return;
+    }
+    cams.forEach((cam, idx) => {
+      const opt = document.createElement('option');
+      opt.value = cam.deviceId;
+      opt.textContent = cam.label || `Kamera ${idx + 1}`;
+      if (cam.deviceId === settings.selectedWebcamId) opt.selected = true;
+      webcamSelect.appendChild(opt);
+    });
+  } catch (err) {
+    console.warn('Kameralar listelenemedi:', err);
+  }
+}
+
+function stopCurrentSource() {
+  if (webcamStream) {
+    for (const track of webcamStream.getTracks()) track.stop();
+    webcamStream = null;
+  }
+  webcamVideo.srcObject = null;
+  mjpegActive = false;
+  mjpegImg.removeAttribute('src');
+}
+
+async function activateCameraSource() {
+  stopCurrentSource();
+  lastFrameResult = null;
+
+  if (settings.cameraSource === 'webcam') {
+    showPlaceholder('Bilgisayar kamerası açılıyor...');
+    try {
+      webcamStream = await navigator.mediaDevices.getUserMedia(getWebcamConstraints());
+      webcamVideo.srcObject = webcamStream;
+      await webcamVideo.play();
+      await listWebcams();
+      hidePlaceholder();
+    } catch (err) {
+      showPlaceholder(`Kamera açılamadı: ${err.message}. İzinleri kontrol et veya Telefon Kamerası seç.`);
+    }
+  } else if (settings.cameraSource === 'usb-phone') {
+    await refreshUsbStatus();
+    if (lanInfo?.phoneStatus?.connected) {
+      hidePlaceholder();
+    } else {
+      showPlaceholder('USB telefon yayını bekleniyor. Telefonu bağlayıp "Telefonda Kamerayı Aç"a bas.');
+    }
+  } else if (settings.cameraSource === 'phone') {
+    if (lanInfo?.phoneStatus?.connected) {
+      hidePlaceholder();
+    } else {
+      showPlaceholder('Telefon bağlantısı bekleniyor. Telefonundan QR kodu okutarak yayını başlat.');
+    }
+  } else if (settings.cameraSource === 'mjpeg') {
+    const url = (settings.mjpegUrl || '').trim();
+    if (!url) {
+      showPlaceholder('Yukarıya IP kamera MJPEG adresini gir ve Bağlan butonuna bas.');
+      return;
+    }
+    showPlaceholder('IP kamera akışına bağlanılıyor...');
+    mjpegActive = true;
+    mjpegImg.onload = () => {
+      if (mjpegActive) hidePlaceholder();
+    };
+    mjpegImg.onerror = () => {
+      if (mjpegActive) showPlaceholder('IP kamera akışı alınamadı. Adresi ve aynı ağda olduğunu kontrol et.');
+    };
+    mjpegImg.src = `/api/mjpeg?url=${encodeURIComponent(url)}`;
+  }
+}
+
+function connectDesktopWebSocket(wsUrl) {
+  if (desktopWs) {
+    try { desktopWs.close(); } catch (_) {}
+  }
+  desktopWs = new WebSocket(wsUrl);
+  desktopWs.binaryType = 'arraybuffer';
+
+  desktopWs.onmessage = async (ev) => {
+    if (typeof ev.data === 'string') {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'phone-status') {
+          updatePhoneStatusUi(msg.status);
+        }
+      } catch (_) {}
+      return;
+    }
+
+    if (!isPhoneStreamSource()) return;
+    try {
+      const blob = new Blob([ev.data], { type: 'image/jpeg' });
+      const bmp = await createImageBitmap(blob);
+      if (phoneBitmap) {
+        try { phoneBitmap.close(); } catch (_) {}
+      }
+      phoneBitmap = bmp;
+      if (phoneFrameCanvas.width !== bmp.width || phoneFrameCanvas.height !== bmp.height) {
+        phoneFrameCanvas.width = bmp.width;
+        phoneFrameCanvas.height = bmp.height;
+      }
+      phoneFrameCtx.drawImage(bmp, 0, 0);
+      hidePlaceholder();
+    } catch (_) {}
+  };
+
+  desktopWs.onclose = () => {
+    setTimeout(() => {
+      if (lanInfo?.desktopWsUrl) connectDesktopWebSocket(lanInfo.desktopWsUrl);
+    }, 1500);
+  };
+}
+
+function getActiveFrameSource() {
+  if (settings.cameraSource === 'webcam') {
+    if (webcamVideo.readyState >= 2 && webcamVideo.videoWidth > 0) {
+      return { el: webcamVideo, w: webcamVideo.videoWidth, h: webcamVideo.videoHeight };
+    }
+  } else if (isPhoneStreamSource()) {
+    if (phoneBitmap && phoneFrameCanvas.width > 0 && phoneFrameCanvas.height > 0) {
+      return { el: phoneFrameCanvas, w: phoneFrameCanvas.width, h: phoneFrameCanvas.height };
+    }
+  } else if (settings.cameraSource === 'mjpeg') {
+    if (mjpegActive && mjpegImg.complete && mjpegImg.naturalWidth > 0) {
+      return { el: mjpegImg, w: mjpegImg.naturalWidth, h: mjpegImg.naturalHeight };
+    }
+  }
+  return null;
+}
+
+function syncAlertEffects(active, reason, durationSec) {
+  if (isTestingAlarm) return;
+  if (active) {
+    alarm.start();
+    stageFrame.classList.add('alerting');
+    stageAlertText.textContent = reason || 'DİKKAT DAĞINIKLIĞI!';
+    stageAlertBanner.classList.remove('hidden');
+    if (!lastOverlayActive || Math.floor(durationSec) !== lastOverlayActive) {
+      api.showOverlay({ active: true, reason, severity: 'alert', durationSec });
+      lastOverlayActive = Math.floor(durationSec) || true;
+    }
+  } else {
+    alarm.stop();
+    stageFrame.classList.remove('alerting');
+    stageAlertBanner.classList.add('hidden');
+    if (lastOverlayActive) {
+      api.hideOverlay();
+      lastOverlayActive = false;
+    }
+  }
+}
+
+function renderLogs(logs) {
+  if (logs.length === lastRenderedLogCount) return;
+  lastRenderedLogCount = logs.length;
+  if (logs.length === 0) {
+    liveLogList.innerHTML = '<p class="muted-note">Henüz uyarı kaydı yok.</p>';
+    return;
+  }
+  liveLogList.innerHTML = '';
+  for (const item of logs.slice(0, 40)) {
+    const div = document.createElement('div');
+    div.className = `log-item ${item.type === 'alert' ? 'alert' : 'recovered'}`;
+    const timeStr = new Date(item.timestamp).toLocaleTimeString('tr-TR');
+    div.innerHTML = `<span>${item.reason}</span><span class="log-time">${timeStr}</span>`;
+    liveLogList.appendChild(div);
+  }
+}
+
+async function renderHistory() {
+  const list = await api.getHistory();
+  if (!list || list.length === 0) {
+    historyList.innerHTML = '<p class="muted-note">Henüz tamamlanmış seans yok.</p>';
+    return;
+  }
+  historyList.innerHTML = '';
+  for (const h of list.slice(0, 30)) {
+    const div = document.createElement('div');
+    div.className = 'history-item';
+    const dateStr = new Date(h.endedAt).toLocaleString('tr-TR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+    div.innerHTML = `
+      <div>
+        <strong>Odak: %${h.focusScore ?? 100}</strong> · ${formatMmSs(h.focusedMs || 0)}
+        <div class="muted-note">${h.alertCount || 0} uyarı · ${dateStr}</div>
+      </div>
+      <span class="log-time">${h.mode === 'timed' ? 'Süreli' : 'Süresiz'}</span>
+    `;
+    historyList.appendChild(div);
+  }
+}
+
+function updateSessionUi(evalRes) {
+  const s = evalRes.summary;
+  statFocused.textContent = formatMmSs(s.focusedMs);
+  statDistracted.textContent = formatMmSs(s.distractedMs);
+  statAlerts.textContent = String(s.alertCount);
+  focusScoreBadge.textContent = `Odak: %${s.focusScore}`;
+
+  if (
+    evaluator.state === SESSION_STATES.MONITORING ||
+    evaluator.state === SESSION_STATES.WARNING ||
+    evaluator.state === SESSION_STATES.ALERT
+  ) {
+    if (s.remainingMs != null) {
+      timerLabel.textContent = 'Kalan Süre';
+      timerValue.textContent = formatMmSs(s.remainingMs);
+    } else {
+      timerLabel.textContent = 'Odak Süresi';
+      timerValue.textContent = formatMmSs(s.totalActiveMs);
+    }
+  }
+
+  if (evalRes.state === SESSION_STATES.ALERT) {
+    statusPill.textContent = 'ALARM!';
+    statusPill.className = 'status-pill alert';
+    warningMeterWrap.classList.add('hidden');
+  } else if (evalRes.state === SESSION_STATES.WARNING) {
+    statusPill.textContent = 'Uyarı';
+    statusPill.className = 'status-pill warning';
+    warningMeterWrap.classList.remove('hidden');
+    warningMeterLabel.textContent = evalRes.reason || 'Dikkat dağınıklığı algılanıyor...';
+    const pct = Math.round((evalRes.warningProgress || 0) * 100);
+    warningMeterPct.textContent = `${pct}%`;
+    warningMeterFill.style.width = `${pct}%`;
+  } else if (evalRes.state === SESSION_STATES.MONITORING) {
+    statusPill.textContent = 'Odaklanıyor';
+    statusPill.className = 'status-pill focus';
+    warningMeterWrap.classList.add('hidden');
+  } else if (evalRes.state === SESSION_STATES.PAUSED) {
+    statusPill.textContent = 'Duraklatıldı';
+    statusPill.className = 'status-pill warning';
+    warningMeterWrap.classList.add('hidden');
+  } else {
+    statusPill.textContent = 'Hazır';
+    statusPill.className = 'status-pill idle';
+    warningMeterWrap.classList.add('hidden');
+  }
+
+  api.updateTrayStatus({ state: evalRes.state, reason: evalRes.reason });
+  renderLogs(s.logs);
+}
+
+async function finishSession(completedNaturally = false) {
+  activeOllamaAlert = null;
+  activeScreenAlert = null;
+  const summary = evaluator.stop(Date.now());
+  syncAlertEffects(false);
+  startBtn.disabled = false;
+  pauseBtn.disabled = true;
+  pauseBtn.textContent = 'Duraklat';
+  stopBtn.disabled = true;
+  statusPill.textContent = completedNaturally ? 'Tamamlandı' : 'Hazır';
+  statusPill.className = 'status-pill focus';
+  api.updateTrayStatus({ state: 'IDLE' });
+
+  if (summary.totalActiveMs >= 5000) {
+    await api.addHistoryEntry({
+      mode: settings.sessionMode,
+      focusedMs: summary.focusedMs,
+      distractedMs: summary.distractedMs,
+      focusScore: summary.focusScore,
+      alertCount: summary.alertCount
+    });
+    await renderHistory();
+  }
+
+  if (completedNaturally) {
+    alarm.playCompletionChime();
+  }
+}
+
+function captureSnapshotBase64(src) {
+  const maxDim = 640;
+  const scale = Math.min(1, maxDim / Math.max(src.w, src.h));
+  const tw = Math.max(64, Math.round(src.w * scale));
+  const th = Math.max(64, Math.round(src.h * scale));
+  if (ollamaCanvas.width !== tw || ollamaCanvas.height !== th) {
+    ollamaCanvas.width = tw;
+    ollamaCanvas.height = th;
+  }
+  ollamaCtx.drawImage(src.el, 0, 0, tw, th);
+  const dataUrl = ollamaCanvas.toDataURL('image/jpeg', 0.8);
+  return dataUrl.split(',')[1];
+}
+
+async function runOllamaSnapshot(src) {
+  if (ollamaInFlight || !src) return null;
+  ollamaInFlight = true;
+  try {
+    const b64 = captureSnapshotBase64(src);
+    const res = await api.analyzeWithOllama({
+      baseUrl: settings.ollamaUrl,
+      model: settings.ollamaModel,
+      imageBase64: b64
+    });
+    const timeStr = new Date().toLocaleTimeString('tr-TR');
+    if (res && res.distracted) {
+      const itemText = res.item && res.item !== 'yok' ? ` (${res.item})` : '';
+      const reason = res.reason || `${res.item || 'Ders dışı aktivite'} algılandı`;
+      ollamaLastResult.textContent = `[${timeStr}] Dikkat dağınıklığı${itemText}: ${reason}`;
+      activeOllamaAlert = {
+        active: true,
+        reason: `YAPAY ZEKA UYARISI${itemText.toUpperCase()}: ${reason}`
+      };
+    } else {
+      ollamaLastResult.textContent = `[${timeStr}] Odaklanıyor (${res?.reason || 'normal'})`;
+      activeOllamaAlert = null;
+    }
+    return res;
+  } catch (err) {
+    ollamaLastResult.textContent = `Ollama hatası: ${err.message}`;
+    activeOllamaAlert = null;
+    return null;
+  } finally {
+    ollamaInFlight = false;
+  }
+}
+
+function maybeCheckOllama(src) {
+  if (!settings.ollamaEnabled || ollamaInFlight) return;
+  const hasHands = Boolean(lastFrameResult?.handBoxes && lastFrameResult.handBoxes.length > 0);
+  const baseInterval = Math.max(3, Number(settings.ollamaIntervalSec || 4)) * 1000;
+  const intervalMs = hasHands ? Math.min(2000, baseInterval) : baseInterval;
+  const now = Date.now();
+  if (now - lastOllamaCheckAt < intervalMs) return;
+  lastOllamaCheckAt = now;
+  runOllamaSnapshot(src);
+}
+
+async function runScreenAudit(runVision) {
+  if (screenAuditInFlight) return null;
+  if (runVision && ollamaInFlight) return null;
+  screenAuditInFlight = true;
+  if (runVision) ollamaInFlight = true;
+  try {
+    const res = await api.auditScreen({
+      baseUrl: settings.ollamaUrl,
+      model: settings.ollamaModel,
+      whitelist: settings.screenWhitelist,
+      useOllama: Boolean(settings.ollamaEnabled),
+      runVision
+    });
+    const timeStr = new Date().toLocaleTimeString('tr-TR');
+    const winLabel = res.windowTitle || res.processName || 'Bilinmeyen pencere';
+    screenActiveWinText.textContent = `[${timeStr}] Pencere: ${winLabel}`;
+
+    if (res.distracted) {
+      screenAuditDot.className = 'badge-dot';
+      screenAuditStatusText.textContent = res.reason;
+      activeScreenAlert = {
+        active: true,
+        reason: res.reason,
+        category: res.category
+      };
+    } else {
+      screenAuditDot.className = 'badge-dot connected';
+      screenAuditStatusText.textContent = `Monitör Odaklı (${res.reason || 'Ders'})`;
+      activeScreenAlert = null;
+    }
+    return res;
+  } catch (err) {
+    screenActiveWinText.textContent = `Ekran denetim hatası: ${err.message}`;
+    return null;
+  } finally {
+    screenAuditInFlight = false;
+    if (runVision) ollamaInFlight = false;
+  }
+}
+
+function maybeAuditScreen() {
+  const isScreenProfile =
+    settings.postureProfile === 'hybrid' || settings.postureProfile === 'screen';
+  if (!settings.screenMonitorEnabled || !isScreenProfile) {
+    activeScreenAlert = null;
+    return;
+  }
+
+  const now = Date.now();
+  const visionIntervalMs = activeScreenAlert
+    ? 3000
+    : Math.max(4, Number(settings.screenCheckIntervalSec || 7)) * 1000;
+  const shouldRunVision =
+    settings.ollamaEnabled && !ollamaInFlight && now - lastScreenVisionAt >= visionIntervalMs;
+
+  if (shouldRunVision) {
+    lastScreenVisionAt = now;
+    lastScreenRuleAt = now;
+    runScreenAudit(true);
+    return;
+  }
+
+  if (now - lastScreenRuleAt >= 2000) {
+    lastScreenRuleAt = now;
+    runScreenAudit(false);
+  }
+}
+
+// Smooth 60 FPS preview rendering loop (when window is visible)
+function renderPreviewLoop() {
+  const src = getActiveFrameSource();
+  if (src) {
+    if (previewCanvas.width !== src.w || previewCanvas.height !== src.h) {
+      previewCanvas.width = src.w;
+      previewCanvas.height = src.h;
+    }
+    previewCtx.drawImage(src.el, 0, 0, src.w, src.h);
+
+    if (lastFrameResult && settings.showAiOverlay !== false) {
+      vision.drawOverlays(
+        previewCtx,
+        src.w,
+        src.h,
+        lastFrameResult,
+        evaluator.state === SESSION_STATES.ALERT
+      );
+    }
+
+    fpsFrames += 1;
+    const now = performance.now();
+    if (now - lastFpsTick >= 1000) {
+      fpsBadge.textContent = `${fpsFrames} FPS (${src.w}x${src.h})`;
+      fpsFrames = 0;
+      lastFpsTick = now;
+    }
+  }
+  requestAnimationFrame(renderPreviewLoop);
+}
+
+// Background-safe AI detection loop (~9 FPS, continues when minimized)
+function runDetectionTick() {
+  const src = getActiveFrameSource();
+  if (src) {
+    try {
+      let frameResult = null;
+      if (vision.ready) {
+        frameResult = vision.analyzeFrame(src.el, src.w, src.h);
+        lastFrameResult = frameResult;
+      }
+
+      const sessionActive =
+        evaluator.state === SESSION_STATES.MONITORING ||
+        evaluator.state === SESSION_STATES.WARNING ||
+        evaluator.state === SESSION_STATES.ALERT;
+
+      if (sessionActive) {
+        maybeCheckOllama(src);
+        maybeAuditScreen();
+        const observation = frameResult
+          ? {
+              ...frameResult,
+              externalAiAlert: activeOllamaAlert,
+              screenAlert: activeScreenAlert
+            }
+          : {
+              nowMs: Date.now(),
+              objects: [],
+              handBoxes: [],
+              facePresent: true,
+              externalAiAlert: activeOllamaAlert,
+              screenAlert: activeScreenAlert
+            };
+        const evalRes = evaluator.evaluateFrame(observation);
+        if (evalRes.sessionCompleted) {
+          finishSession(true);
+        } else {
+          updateSessionUi(evalRes);
+          syncAlertEffects(evalRes.activeAlert, evalRes.reason, evalRes.distractionDurationSec);
+        }
+      } else if (frameResult) {
+        if (frameResult.facePresent && frameResult.headPose) {
+          evaluator.lastValidPose = frameResult.headPose;
+        }
+      }
+    } catch (err) {
+      console.warn('Kare işleme hatası:', err);
+    }
+  }
+
+  setTimeout(runDetectionTick, 110);
+}
+
+function bindEvents() {
+  // Tabs
+  tabBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tabBtns.forEach((b) => b.classList.remove('active'));
+      tabContents.forEach((c) => c.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById(btn.dataset.tab).classList.add('active');
+    });
+  });
+
+  // Session start/pause/stop
+  startBtn.addEventListener('click', () => {
+    activeOllamaAlert = null;
+    activeScreenAlert = null;
+    lastOllamaCheckAt = 0;
+    lastScreenRuleAt = 0;
+    lastScreenVisionAt = 0;
+    evaluator.updateSettings(settings);
+    evaluator.start(Date.now());
+    lastRenderedLogCount = -1;
+    startBtn.disabled = true;
+    pauseBtn.disabled = false;
+    pauseBtn.textContent = 'Duraklat';
+    stopBtn.disabled = false;
+    updateSessionUi({
+      state: evaluator.state,
+      reason: null,
+      warningProgress: 0,
+      summary: evaluator.getSummary(Date.now())
+    });
+  });
+
+  pauseBtn.addEventListener('click', () => {
+    if (evaluator.state === SESSION_STATES.PAUSED) {
+      evaluator.resume(Date.now());
+      pauseBtn.textContent = 'Duraklat';
+    } else {
+      activeOllamaAlert = null;
+      activeScreenAlert = null;
+      evaluator.pause(Date.now());
+      syncAlertEffects(false);
+      pauseBtn.textContent = 'Devam Et';
+    }
+    updateSessionUi({
+      state: evaluator.state,
+      reason: null,
+      warningProgress: 0,
+      summary: evaluator.getSummary(Date.now())
+    });
+  });
+
+  stopBtn.addEventListener('click', () => finishSession(false));
+
+  // Calibration
+  calibrateBtn.addEventListener('click', () => {
+    const ok = evaluator.calibrate();
+    calibrateBtn.textContent = ok ? 'Duruş Kalibre Edildi ✓' : 'Yüz Algılanamadı!';
+    setTimeout(() => {
+      calibrateBtn.textContent = 'Mevcut Duruşumu Normal Say';
+    }, 1800);
+  });
+
+  resetCalibrateBtn.addEventListener('click', () => {
+    evaluator.resetCalibration();
+    resetCalibrateBtn.textContent = 'Sıfırlandı ✓';
+    setTimeout(() => {
+      resetCalibrateBtn.textContent = 'Kalibrasyonu Sıfırla';
+    }, 1400);
+  });
+
+  showAiOverlayToggle.addEventListener('change', () => {
+    savePartialSettings({ showAiOverlay: showAiOverlayToggle.checked });
+  });
+
+  // Session mode & duration
+  modeBtns.forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await savePartialSettings({ sessionMode: btn.dataset.mode });
+      applySettingsToUi();
+    });
+  });
+
+  presetChips.forEach((chip) => {
+    chip.addEventListener('click', async () => {
+      const mins = Number(chip.dataset.min);
+      await savePartialSettings({ durationMinutes: mins, sessionMode: 'timed' });
+      applySettingsToUi();
+    });
+  });
+
+  customMinutesInput.addEventListener('change', async () => {
+    const mins = Math.max(1, Math.min(480, Number(customMinutesInput.value) || 25));
+    await savePartialSettings({ durationMinutes: mins });
+    applySettingsToUi();
+  });
+
+  // Camera source switch
+  camSrcBtns.forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await savePartialSettings({ cameraSource: btn.dataset.src });
+      applySettingsToUi();
+      await activateCameraSource();
+    });
+  });
+
+  webcamSelect.addEventListener('change', async () => {
+    await savePartialSettings({ selectedWebcamId: webcamSelect.value });
+    if (settings.cameraSource === 'webcam') {
+      await activateCameraSource();
+    }
+  });
+
+  webcamQualitySelect.addEventListener('change', async () => {
+    await savePartialSettings({ webcamQuality: webcamQualitySelect.value });
+    if (settings.cameraSource === 'webcam') {
+      await activateCameraSource();
+    }
+  });
+
+  refreshWebcamsBtn.addEventListener('click', listWebcams);
+
+  // USB Phone events
+  scanUsbBtn.addEventListener('click', refreshUsbStatus);
+
+  openOnPhoneBtn.addEventListener('click', async () => {
+    openOnPhoneBtn.disabled = true;
+    const serial = usbDeviceSelect.value || undefined;
+    const res = await api.openUsbPhoneCamera(serial);
+    if (res.ok) {
+      usbDeviceStatusText.textContent = 'Telefon tarayıcısı açıldı — Kamerayı Başlat butonuna dokun!';
+    } else {
+      usbDeviceStatusText.textContent = `Açılamadı: ${res.error}`;
+    }
+    openOnPhoneBtn.disabled = false;
+  });
+
+  copyUsbUrlBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(usbPhoneUrlInput.value);
+      copyUsbUrlBtn.textContent = 'Kopyalandı!';
+      setTimeout(() => {
+        copyUsbUrlBtn.textContent = 'Kopyala';
+      }, 1500);
+    } catch (_) {}
+  });
+
+  // LAN Phone events
+  lanIpSelect.addEventListener('change', async () => {
+    const info = await api.setLanIp(lanIpSelect.value);
+    renderLanInfo(info);
+  });
+
+  regenPinBtn.addEventListener('click', async () => {
+    const info = await api.regeneratePin();
+    renderLanInfo(info);
+  });
+
+  copyPhoneUrlBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(phoneUrlInput.value);
+      copyPhoneUrlBtn.textContent = 'Kopyalandı!';
+      setTimeout(() => {
+        copyPhoneUrlBtn.textContent = 'Kopyala';
+      }, 1500);
+    } catch (_) {}
+  });
+
+  connectMjpegBtn.addEventListener('click', async () => {
+    await savePartialSettings({
+      cameraSource: 'mjpeg',
+      mjpegUrl: mjpegUrlInput.value.trim()
+    });
+    applySettingsToUi();
+    await activateCameraSource();
+  });
+
+  // Detection & alarm settings
+  phoneModeSelect.addEventListener('change', () =>
+    savePartialSettings({ phoneMode: phoneModeSelect.value })
+  );
+  postureProfileSelect.addEventListener('change', async () => {
+    await savePartialSettings({ postureProfile: postureProfileSelect.value });
+    updateScreenModeStatusText();
+  });
+
+  const syncCategories = () =>
+    savePartialSettings({
+      categories: {
+        phone: catPhone.checked,
+        electronics: catElectronics.checked,
+        snacks: catSnacks.checked,
+        drinks: catDrinks.checked,
+        toysAndOther: catToys.checked
+      }
+    });
+  [catPhone, catElectronics, catSnacks, catDrinks, catToys].forEach((el) =>
+    el.addEventListener('change', syncCategories)
+  );
+
+  drowsinessToggle.addEventListener('change', () =>
+    savePartialSettings({ drowsinessEnabled: drowsinessToggle.checked })
+  );
+
+  graceSecRange.addEventListener('input', () => {
+    graceSecVal.textContent = `${Number(graceSecRange.value).toFixed(1)} sn`;
+  });
+  graceSecRange.addEventListener('change', () =>
+    savePartialSettings({ graceSec: Number(graceSecRange.value) })
+  );
+
+  absenceGraceRange.addEventListener('input', () => {
+    absenceGraceVal.textContent = `${Number(absenceGraceRange.value).toFixed(1)} sn`;
+  });
+  absenceGraceRange.addEventListener('change', () =>
+    savePartialSettings({ absenceGraceSec: Number(absenceGraceRange.value) })
+  );
+
+  lookAwayGraceRange.addEventListener('input', () => {
+    lookAwayGraceVal.textContent = `${Number(lookAwayGraceRange.value).toFixed(1)} sn`;
+  });
+  lookAwayGraceRange.addEventListener('change', () =>
+    savePartialSettings({ lookAwayGraceSec: Number(lookAwayGraceRange.value) })
+  );
+
+  confidenceRange.addEventListener('input', () => {
+    confidenceVal.textContent = `%${Math.round(Number(confidenceRange.value) * 100)}`;
+  });
+  confidenceRange.addEventListener('change', () =>
+    savePartialSettings({ confidenceThreshold: Number(confidenceRange.value) })
+  );
+
+  alarmSoundSelect.addEventListener('change', () =>
+    savePartialSettings({ alarmSound: alarmSoundSelect.value })
+  );
+
+  pickAlarmFileBtn.addEventListener('click', async () => {
+    const filePath = await api.pickAlarmAudio();
+    if (!filePath) return;
+    const dataUrl = await api.readAlarmAudio(filePath);
+    if (dataUrl) {
+      alarm.configure({ customDataUrl: dataUrl });
+    }
+    await savePartialSettings({ customAlarmPath: filePath, alarmSound: 'custom' });
+    applySettingsToUi();
+  });
+
+  alarmVolumeRange.addEventListener('input', () => {
+    const vol = Number(alarmVolumeRange.value);
+    alarmVolumeVal.textContent = `%${Math.round(vol * 100)}`;
+    alarm.configure({ volume: vol });
+  });
+  alarmVolumeRange.addEventListener('change', () =>
+    savePartialSettings({ alarmVolume: Number(alarmVolumeRange.value) })
+  );
+
+  overlayClickThroughToggle.addEventListener('change', () =>
+    savePartialSettings({ overlayClickThrough: overlayClickThroughToggle.checked })
+  );
+
+  testAlarmBtn.addEventListener('click', () => {
+    if (isTestingAlarm) {
+      clearTimeout(testAlarmTimer);
+      isTestingAlarm = false;
+      alarm.stop();
+      stageFrame.classList.remove('alerting');
+      stageAlertBanner.classList.add('hidden');
+      api.hideOverlay();
+      testAlarmBtn.textContent = 'Alarmı + Kırmızı Ekranı Test Et (3 sn)';
+      return;
+    }
+
+    isTestingAlarm = true;
+    testAlarmBtn.textContent = 'Testi Durdur';
+    alarm.configure({ soundType: settings.alarmSound, volume: settings.alarmVolume });
+    alarm.start();
+    stageFrame.classList.add('alerting');
+    stageAlertText.textContent = 'TEST ALARMI! Kırmızı ekran ve siren aktif.';
+    stageAlertBanner.classList.remove('hidden');
+    api.showOverlay({
+      active: true,
+      reason: 'TEST ALARMI! Telefon veya ders dışı nesne algılandığında böyle görünecek.',
+      severity: 'alert',
+      durationSec: 3
+    });
+
+    testAlarmTimer = setTimeout(() => {
+      isTestingAlarm = false;
+      alarm.stop();
+      stageFrame.classList.remove('alerting');
+      stageAlertBanner.classList.add('hidden');
+      api.hideOverlay();
+      testAlarmBtn.textContent = 'Alarmı + Kırmızı Ekranı Test Et (3 sn)';
+    }, 3000);
+  });
+
+  // Ollama controls
+  ollamaEnabledToggle.addEventListener('change', () => {
+    if (!ollamaEnabledToggle.checked) activeOllamaAlert = null;
+    savePartialSettings({ ollamaEnabled: ollamaEnabledToggle.checked });
+  });
+
+  ollamaModelSelect.addEventListener('change', () =>
+    savePartialSettings({ ollamaModel: ollamaModelSelect.value })
+  );
+
+  ollamaUrlInput.addEventListener('change', async () => {
+    await savePartialSettings({ ollamaUrl: ollamaUrlInput.value.trim() });
+    await refreshOllamaStatus();
+  });
+
+  ollamaIntervalRange.addEventListener('input', () => {
+    ollamaIntervalVal.textContent = `${ollamaIntervalRange.value} sn`;
+  });
+  ollamaIntervalRange.addEventListener('change', () =>
+    savePartialSettings({ ollamaIntervalSec: Number(ollamaIntervalRange.value) })
+  );
+
+  startOllamaBtn.addEventListener('click', async () => {
+    ollamaStatusText.textContent = 'Ollama başlatılıyor...';
+    await api.startOllama(settings.ollamaUrl);
+    await refreshOllamaStatus();
+  });
+
+  refreshOllamaBtn.addEventListener('click', refreshOllamaStatus);
+
+  testOllamaBtn.addEventListener('click', async () => {
+    const src = getActiveFrameSource();
+    if (!src) {
+      ollamaLastResult.textContent = 'Önce aktif bir kamera görüntüsü olmalı.';
+      return;
+    }
+    ollamaLastResult.textContent = 'Ollama ile kare analiz ediliyor...';
+    await runOllamaSnapshot(src);
+  });
+
+  // Screen Auditor controls
+  screenMonitorEnabledToggle.addEventListener('change', async () => {
+    if (!screenMonitorEnabledToggle.checked) activeScreenAlert = null;
+    await savePartialSettings({ screenMonitorEnabled: screenMonitorEnabledToggle.checked });
+    updateScreenModeStatusText();
+  });
+
+  screenWhitelistInput.addEventListener('change', () =>
+    savePartialSettings({ screenWhitelist: screenWhitelistInput.value.trim() })
+  );
+
+  screenIntervalRange.addEventListener('input', () => {
+    screenIntervalVal.textContent = `${screenIntervalRange.value} sn`;
+  });
+  screenIntervalRange.addEventListener('change', () =>
+    savePartialSettings({ screenCheckIntervalSec: Number(screenIntervalRange.value) })
+  );
+
+  testScreenAuditBtn.addEventListener('click', async () => {
+    screenAuditStatusText.textContent = 'Ekran analiz ediliyor...';
+    await runScreenAudit(true);
+  });
+
+  clearHistoryBtn.addEventListener('click', async () => {
+    await api.clearHistory();
+    await renderHistory();
+  });
+
+  // Main process events
+  api.onPhoneStatus((status) => {
+    updatePhoneStatusUi(status);
+  });
+
+  api.onTrayAction(() => {
+    if (!pauseBtn.disabled) pauseBtn.click();
+  });
+
+  api.onOverlayAction((action) => {
+    if (action === 'toggle-pause' && !pauseBtn.disabled) {
+      pauseBtn.click();
+    }
+  });
+}
+
+async function init() {
+  settings = await api.getSettings();
+  evaluator.updateSettings(settings);
+  alarm.configure({ soundType: settings.alarmSound, volume: settings.alarmVolume });
+
+  if (settings.customAlarmPath) {
+    const dataUrl = await api.readAlarmAudio(settings.customAlarmPath).catch(() => null);
+    if (dataUrl) alarm.configure({ customDataUrl: dataUrl });
+  }
+
+  applySettingsToUi();
+  bindEvents();
+
+  const info = await api.getLanInfo();
+  renderLanInfo(info);
+  connectDesktopWebSocket(info.desktopWsUrl);
+  await renderHistory();
+  await listWebcams();
+  await refreshOllamaStatus();
+  await activateCameraSource();
+
+  modelBadge.textContent = 'AI Modelleri Yükleniyor...';
+  vision
+    .init()
+    .then(() => {
+      modelBadge.textContent = `AI Hazır (${vision.delegate})`;
+    })
+    .catch((err) => {
+      console.error('Vision init error:', err);
+      modelBadge.textContent = 'AI Yükleme Hatası';
+    });
+
+  requestAnimationFrame(renderPreviewLoop);
+  runDetectionTick();
+}
+
+init().catch((err) => {
+  console.error('Başlatma hatası:', err);
+});

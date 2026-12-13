@@ -1,0 +1,9 @@
+{
+  "name": "OdakKalkanı Kamera",
+  "short_name": "OdakKamera",
+  "start_url": "/phone",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "orientation": "portrait"
+}
