@@ -60,6 +60,32 @@ function downloadFile(url, destPath, redirectsLeft = 5) {
   });
 }
 
+function extractZip(zipPath, destDir) {
+  const targetSubdir = path.join(destDir, 'platform-tools');
+  fs.rmSync(targetSubdir, { recursive: true, force: true });
+
+  try {
+    execFileSync('tar', ['-xf', zipPath, '-C', destDir], { stdio: 'inherit' });
+  } catch (tarErr) {
+    console.warn(`tar extraction failed (${tarErr.message}), falling back to .NET ZipFile...`);
+  }
+
+  if (fs.existsSync(ADB_EXE)) {
+    return;
+  }
+
+  fs.rmSync(targetSubdir, { recursive: true, force: true });
+  execFileSync(
+    'powershell',
+    [
+      '-NoProfile',
+      '-Command',
+      `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${zipPath.replace(/'/g, "''")}', '${destDir.replace(/'/g, "''")}')`
+    ],
+    { stdio: 'inherit' }
+  );
+}
+
 async function main() {
   if (fs.existsSync(ADB_EXE)) {
     console.log(`[OK] adb.exe already exists at ${ADB_EXE}`);
@@ -71,15 +97,7 @@ async function main() {
   const bytes = await downloadFile(DOWNLOAD_URL, ZIP_PATH);
   console.log(`[OK] Downloaded ${(bytes / (1024 * 1024)).toFixed(2)} MB. Extracting...`);
 
-  execFileSync(
-    'powershell',
-    [
-      '-NoProfile',
-      '-Command',
-      `Expand-Archive -Path '${ZIP_PATH}' -DestinationPath '${TOOLS_DIR}' -Force`
-    ],
-    { stdio: 'inherit' }
-  );
+  extractZip(ZIP_PATH, TOOLS_DIR);
 
   if (!fs.existsSync(ADB_EXE)) {
     throw new Error(`Extraction finished but adb.exe not found at ${ADB_EXE}`);
