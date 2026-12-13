@@ -22,6 +22,10 @@ test('evaluateWindowRule detects social and streaming apps immediately', () => {
   const r2 = evaluateWindowRule('msedge', 'Twitch - Canlı Yayın', '');
   assert.equal(r2.status, 'distracted');
   assert.equal(r2.category, 'social');
+
+  const r3 = evaluateWindowRule('opera', 'Komik Video - YouTube Shorts - Opera', '');
+  assert.equal(r3.status, 'distracted');
+  assert.equal(r3.category, 'social');
 });
 
 test('evaluateWindowRule ignores OdakKalkanı and respects user whitelist', () => {

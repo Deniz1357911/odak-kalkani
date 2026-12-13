@@ -26,6 +26,7 @@ const stageAlertText = document.getElementById('stageAlertText');
 const fpsBadge = document.getElementById('fpsBadge');
 const modelBadge = document.getElementById('modelBadge');
 const focusScoreBadge = document.getElementById('focusScoreBadge');
+const screenHudBadge = document.getElementById('screenHudBadge');
 
 const calibrateBtn = document.getElementById('calibrateBtn');
 const resetCalibrateBtn = document.getElementById('resetCalibrateBtn');
@@ -132,6 +133,7 @@ const screenIntervalRange = document.getElementById('screenIntervalRange');
 const screenIntervalVal = document.getElementById('screenIntervalVal');
 const testScreenAuditBtn = document.getElementById('testScreenAuditBtn');
 const screenActiveWinText = document.getElementById('screenActiveWinText');
+const screenPreviewImg = document.getElementById('screenPreviewImg');
 
 // History & Logs
 const statFocused = document.getElementById('statFocused');
@@ -170,6 +172,7 @@ let testAlarmTimer = null;
 let lastFrameResult = null;
 let lastOllamaCheckAt = 0;
 let ollamaInFlight = false;
+let lastOllamaTask = 'screen';
 let activeOllamaAlert = null;
 let activeOllamaAlertAt = 0;
 let lastScreenRuleAt = 0;
@@ -277,12 +280,18 @@ function updateScreenModeStatusText() {
   if (!settings.screenMonitorEnabled) {
     screenAuditDot.className = 'badge-dot';
     screenAuditStatusText.textContent = 'Monitör denetimi kapalı';
+    screenHudBadge.textContent = 'Ekran: Kapalı';
+    screenHudBadge.className = 'hud-chip';
   } else if (settings.postureProfile === 'desk') {
     screenAuditDot.className = 'badge-dot';
     screenAuditStatusText.textContent = 'Defter / Kitap modunda pasif';
+    screenHudBadge.textContent = 'Ekran: Defter Modu';
+    screenHudBadge.className = 'hud-chip';
   } else {
     screenAuditDot.className = 'badge-dot connected';
     screenAuditStatusText.textContent = 'Monitör denetimi hazır (Hibrit / Ekran)';
+    screenHudBadge.textContent = 'Ekran: Hazır';
+    screenHudBadge.className = 'hud-chip focus';
   }
 }
 
@@ -844,22 +853,7 @@ function expireStaleAiAlerts(now = Date.now()) {
   }
 }
 
-function maybeCheckOllama(src) {
-  if (!settings.ollamaEnabled || ollamaInFlight) return;
-  const hasHands = Boolean(lastFrameResult?.handBoxes && lastFrameResult.handBoxes.length > 0);
-  const baseInterval = Math.max(3, Number(settings.ollamaIntervalSec || 4)) * 1000;
-  const intervalMs = activeOllamaAlert
-    ? 1200
-    : hasHands
-      ? Math.min(2000, baseInterval)
-      : baseInterval;
-  const now = Date.now();
-  if (now - lastOllamaCheckAt < intervalMs) return;
-  lastOllamaCheckAt = now;
-  runOllamaSnapshot(src);
-}
-
-async function runScreenAudit(runVision) {
+async function runScreenAudit(runVision, forceCapture = false) {
   if (screenAuditInFlight) return null;
   if (runVision && ollamaInFlight) return null;
   screenAuditInFlight = true;
@@ -870,18 +864,26 @@ async function runScreenAudit(runVision) {
       model: settings.ollamaModel,
       whitelist: settings.screenWhitelist,
       useOllama: Boolean(settings.ollamaEnabled),
-      runVision
+      runVision,
+      forceCapture
     });
     const timeStr = new Date().toLocaleTimeString('tr-TR');
-    const winLabel = res.windowTitle || res.processName || 'Bilinmeyen pencere';
+    const winLabel = res.windowTitle || res.processName || 'Masaüstü';
     const winKey = `${res.processName || ''}|${res.windowTitle || ''}`;
     const windowChanged = Boolean(activeScreenWindowKey && winKey !== activeScreenWindowKey);
     activeScreenWindowKey = winKey;
     screenActiveWinText.textContent = `[${timeStr}] Pencere: ${winLabel}`;
 
+    if (res.thumbnailDataUrl) {
+      screenPreviewImg.src = res.thumbnailDataUrl;
+      screenPreviewImg.classList.remove('hidden');
+    }
+
     if (res.distracted) {
       screenAuditDot.className = 'badge-dot';
       screenAuditStatusText.textContent = res.reason;
+      screenHudBadge.textContent = 'Ekran: İHLAL!';
+      screenHudBadge.className = 'hud-chip alert';
       activeScreenAlert = {
         active: true,
         reason: res.reason,
@@ -891,6 +893,8 @@ async function runScreenAudit(runVision) {
     } else if (runVision || res.usedVision || res.ruleStatus === 'on_task' || windowChanged) {
       screenAuditDot.className = 'badge-dot connected';
       screenAuditStatusText.textContent = `Monitör Odaklı (${res.reason || 'Ders'})`;
+      screenHudBadge.textContent = `Ekran: Odaklı`;
+      screenHudBadge.className = 'hud-chip focus';
       activeScreenAlert = null;
       activeScreenAlertAt = 0;
       if (windowChanged && res.ruleStatus === 'needs_vision') {
@@ -907,35 +911,65 @@ async function runScreenAudit(runVision) {
   }
 }
 
-function maybeAuditScreen() {
+function runScheduledAiChecks(src) {
+  const now = Date.now();
   const isScreenProfile =
     settings.postureProfile === 'hybrid' || settings.postureProfile === 'screen';
-  if (!settings.screenMonitorEnabled || !isScreenProfile) {
+  const screenActive = Boolean(settings.screenMonitorEnabled && isScreenProfile);
+
+  if (!screenActive) {
     activeScreenAlert = null;
     activeScreenAlertAt = 0;
-    return;
+  } else if (now - lastScreenRuleAt >= 1500) {
+    lastScreenRuleAt = now;
+    runScreenAudit(false, false);
   }
 
-  // Give camera recovery priority when camera Ollama alert is active
-  if (activeOllamaAlert) return;
+  if (!settings.ollamaEnabled || ollamaInFlight) return;
 
-  const now = Date.now();
-  const visionIntervalMs = activeScreenAlert
-    ? 3000
+  const hasHands = Boolean(lastFrameResult?.handBoxes && lastFrameResult.handBoxes.length > 0);
+  const camBaseMs = Math.max(3, Number(settings.ollamaIntervalSec || 4)) * 1000;
+  const camIntervalMs = activeOllamaAlert
+    ? 1200
+    : hasHands
+      ? Math.min(2000, camBaseMs)
+      : camBaseMs;
+  const cameraDue = Boolean(src) && now - lastOllamaCheckAt >= camIntervalMs;
+
+  const screenIntervalMs = activeScreenAlert
+    ? 2500
     : Math.max(4, Number(settings.screenCheckIntervalSec || 7)) * 1000;
-  const shouldRunVision =
-    settings.ollamaEnabled && !ollamaInFlight && now - lastScreenVisionAt >= visionIntervalMs;
+  const screenDue = screenActive && now - lastScreenVisionAt >= screenIntervalMs;
 
-  if (shouldRunVision) {
+  if (activeOllamaAlert && cameraDue) {
+    lastOllamaCheckAt = now;
+    lastOllamaTask = 'camera';
+    runOllamaSnapshot(src);
+  } else if (activeScreenAlert && screenDue) {
     lastScreenVisionAt = now;
     lastScreenRuleAt = now;
-    runScreenAudit(true);
-    return;
-  }
-
-  if (now - lastScreenRuleAt >= 2000) {
+    lastOllamaTask = 'screen';
+    runScreenAudit(true, false);
+  } else if (cameraDue && screenDue) {
+    if (lastOllamaTask === 'camera') {
+      lastScreenVisionAt = now;
+      lastScreenRuleAt = now;
+      lastOllamaTask = 'screen';
+      runScreenAudit(true, false);
+    } else {
+      lastOllamaCheckAt = now;
+      lastOllamaTask = 'camera';
+      runOllamaSnapshot(src);
+    }
+  } else if (screenDue) {
+    lastScreenVisionAt = now;
     lastScreenRuleAt = now;
-    runScreenAudit(false);
+    lastOllamaTask = 'screen';
+    runScreenAudit(true, false);
+  } else if (cameraDue) {
+    lastOllamaCheckAt = now;
+    lastOllamaTask = 'camera';
+    runOllamaSnapshot(src);
   }
 }
 
@@ -990,8 +1024,7 @@ function runDetectionTick() {
       }
 
       if (sessionActive) {
-        maybeCheckOllama(src);
-        maybeAuditScreen();
+        runScheduledAiChecks(src);
         const observation = frameResult
           ? {
               ...frameResult,
@@ -1030,7 +1063,7 @@ function runDetectionTick() {
       console.warn('Kare işleme hatası:', err);
     }
   } else if (sessionActive) {
-    maybeAuditScreen();
+    runScheduledAiChecks(null);
     const evalRes = evaluator.evaluateFrame({
       nowMs: Date.now(),
       objects: [],
@@ -1431,8 +1464,8 @@ function bindEvents() {
   );
 
   testScreenAuditBtn.addEventListener('click', async () => {
-    screenAuditStatusText.textContent = 'Ekran analiz ediliyor...';
-    await runScreenAudit(true);
+    screenAuditStatusText.textContent = 'Ekran yakalanıyor ve analiz ediliyor...';
+    await runScreenAudit(true, true);
   });
 
   clearHistoryBtn.addEventListener('click', async () => {

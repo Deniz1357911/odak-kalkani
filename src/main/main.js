@@ -323,12 +323,16 @@ async function createMainWindow(lanInfo) {
           const logic = await import('/distraction-logic.mjs');
           const lan = await window.odakApi.getLanInfo();
           const modelResp = await fetch('/models/face_landmarker.task', { method: 'HEAD' });
+          const activeWin = await window.odakApi.getActiveWindow();
+          const screenRes = await window.odakApi.auditScreen({ runVision: false });
           return {
             hasApi,
             hasFilesetResolver: typeof mediapipe.FilesetResolver === 'function',
             hasEvaluator: typeof logic.FocusSessionEvaluator === 'function',
             httpPort: lan.httpPort,
             modelOk: modelResp.ok,
+            activeWinOk: typeof activeWin === 'object' && activeWin !== null,
+            screenAuditOk: typeof screenRes === 'object' && screenRes !== null,
             title: document.title
           };
         })()
@@ -339,7 +343,9 @@ async function createMainWindow(lanInfo) {
         !check.hasApi ||
         !check.hasFilesetResolver ||
         !check.hasEvaluator ||
-        !check.modelOk
+        !check.modelOk ||
+        !check.activeWinOk ||
+        !check.screenAuditOk
       ) {
         console.error('SMOKE_ERRORS:', smokeErrors);
         process.exitCode = 1;

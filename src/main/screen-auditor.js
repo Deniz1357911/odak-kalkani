@@ -9,7 +9,7 @@ const GAME_TITLE_RE =
   /\b(valorant|counter-strike|league of legends|minecraft|roblox|fortnite|grand theft auto|elden ring|cyberpunk 2077|dota 2|overwatch|apex legends|pubg|ea sports fc|rocket league|genshin impact)\b/i;
 
 const SOCIAL_BLOCK_RE =
-  /\b(instagram|tiktok|twitch|kick\.com|netflix|disney\+|prime video|exxen|blutv|reddit|9gag|facebook|twitter|x\.com)\b| \/ x$/i;
+  /\b(instagram|tiktok|twitch|kick\.com|netflix|disney\+|prime video|exxen|blutv|reddit|9gag|facebook|twitter|x\.com)\b| \/ x$|\bshorts\b.*youtube|youtube.*\bshorts\b/i;
 
 function evaluateWindowRule(processName = '', title = '', whitelistStr = '') {
   const proc = String(processName || '').trim();
@@ -81,6 +81,7 @@ public class WinFocusHelper {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
 }
 "@
+Write-Output '{"ready":true}'
 while (($line = [Console]::In.ReadLine()) -ne $null) {
   try {
     $hwnd = [WinFocusHelper]::GetForegroundWindow()
@@ -107,16 +108,26 @@ class ScreenAuditor {
     this._ps = null;
     this._buffer = '';
     this._pending = [];
+    this._ready = false;
   }
 
   _ensureHelper() {
     if (this._ps && !this._ps.killed) return;
     this._buffer = '';
+    this._ready = false;
+    const encoded = Buffer.from(PS_SCRIPT, 'utf16le').toString('base64');
     this._ps = spawn(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', '-'],
-      { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }
     );
+
+    this._ps.stderr.on('data', (errChunk) => {
+      const msg = errChunk.toString('utf8').trim();
+      if (msg && !msg.startsWith('#< CLIXML')) {
+        console.warn('ScreenAuditor PS stderr:', msg);
+      }
+    });
 
     this._ps.stdout.on('data', (chunk) => {
       this._buffer += chunk.toString('utf8');
@@ -125,12 +136,24 @@ class ScreenAuditor {
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        const next = this._pending.shift();
-        if (next) {
-          clearTimeout(next.timer);
-          try {
-            next.resolve(JSON.parse(trimmed));
-          } catch (_) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && parsed.ready === true) {
+            this._ready = true;
+            continue;
+          }
+          const next = this._pending.shift();
+          if (next) {
+            clearTimeout(next.timer);
+            next.resolve({
+              processName: String(parsed.processName || ''),
+              title: String(parsed.title || '')
+            });
+          }
+        } catch (_) {
+          const next = this._pending.shift();
+          if (next) {
+            clearTimeout(next.timer);
             next.resolve({ processName: '', title: '' });
           }
         }
@@ -139,14 +162,13 @@ class ScreenAuditor {
 
     this._ps.on('exit', () => {
       this._ps = null;
+      this._ready = false;
       while (this._pending.length > 0) {
         const p = this._pending.shift();
         clearTimeout(p.timer);
         p.resolve({ processName: '', title: '' });
       }
     });
-
-    this._ps.stdin.write(`${PS_SCRIPT}\n`);
   }
 
   getActiveWindow() {
@@ -155,12 +177,14 @@ class ScreenAuditor {
     }
     return new Promise((resolve) => {
       try {
+        const isFirstBoot = !this._ready;
         this._ensureHelper();
+        const timeoutMs = isFirstBoot ? 6000 : 2000;
         const timer = setTimeout(() => {
           const idx = this._pending.findIndex((p) => p.resolve === resolve);
           if (idx >= 0) this._pending.splice(idx, 1);
           resolve({ processName: '', title: '' });
-        }, 2500);
+        }, timeoutMs);
         this._pending.push({ resolve, timer });
         this._ps.stdin.write('q\n');
       } catch (_) {
@@ -192,11 +216,18 @@ class ScreenAuditor {
     return jpg.toString('base64');
   }
 
-  async auditScreen({ baseUrl, model, whitelist, useOllama = true, runVision = true }) {
+  async auditScreen({
+    baseUrl,
+    model,
+    whitelist,
+    useOllama = true,
+    runVision = true,
+    forceCapture = false
+  }) {
     const win = await this.getActiveWindow();
     const rule = evaluateWindowRule(win.processName, win.title, whitelist);
 
-    if (rule.status === 'on_task') {
+    if (rule.status === 'on_task' && !forceCapture) {
       return {
         distracted: false,
         ruleStatus: rule.status,
@@ -204,9 +235,52 @@ class ScreenAuditor {
         reason: rule.reason,
         windowTitle: win.title,
         processName: win.processName,
-        usedVision: false
+        usedVision: false,
+        thumbnailDataUrl: null
       };
     }
+
+    if (rule.status === 'distracted' && !forceCapture) {
+      return {
+        distracted: true,
+        ruleStatus: rule.status,
+        category: rule.category,
+        reason: rule.reason,
+        windowTitle: win.title,
+        processName: win.processName,
+        usedVision: false,
+        thumbnailDataUrl: null
+      };
+    }
+
+    if ((!useOllama || !runVision || !this.ollamaManager) && !forceCapture) {
+      return {
+        distracted: false,
+        ruleStatus: rule.status,
+        category: 'study',
+        reason: '',
+        windowTitle: win.title,
+        processName: win.processName,
+        usedVision: false,
+        thumbnailDataUrl: null
+      };
+    }
+
+    const b64 = await this.captureActiveScreenBase64();
+    if (!b64) {
+      return {
+        distracted: rule.status === 'distracted',
+        ruleStatus: rule.status,
+        category: rule.status === 'distracted' ? rule.category : 'study',
+        reason: rule.status === 'distracted' ? rule.reason : 'Ekran yakalanamadı',
+        windowTitle: win.title,
+        processName: win.processName,
+        usedVision: false,
+        thumbnailDataUrl: null
+      };
+    }
+
+    const thumbnailDataUrl = `data:image/jpeg;base64,${b64}`;
 
     if (rule.status === 'distracted') {
       return {
@@ -216,31 +290,21 @@ class ScreenAuditor {
         reason: rule.reason,
         windowTitle: win.title,
         processName: win.processName,
-        usedVision: false
+        usedVision: false,
+        thumbnailDataUrl
       };
     }
 
-    if (!useOllama || !runVision || !this.ollamaManager) {
+    if (!useOllama || !this.ollamaManager) {
       return {
         distracted: false,
         ruleStatus: rule.status,
         category: 'study',
-        reason: '',
+        reason: 'Ekran yakalandı (Ollama kapalı)',
         windowTitle: win.title,
         processName: win.processName,
-        usedVision: false
-      };
-    }
-
-    const b64 = await this.captureActiveScreenBase64();
-    if (!b64) {
-      return {
-        distracted: false,
-        category: 'study',
-        reason: '',
-        windowTitle: win.title,
-        processName: win.processName,
-        usedVision: false
+        usedVision: false,
+        thumbnailDataUrl
       };
     }
 
@@ -254,13 +318,15 @@ class ScreenAuditor {
 
     return {
       distracted: !aiRes.onTask,
+      ruleStatus: rule.status,
       category: aiRes.category,
       reason: aiRes.onTask
         ? aiRes.reason || 'Ekran ders odaklı'
         : `EKRAN İHLALİ: ${aiRes.reason || 'Monitörde ders dışı içerik'}`,
       windowTitle: win.title,
       processName: win.processName,
-      usedVision: true
+      usedVision: true,
+      thumbnailDataUrl
     };
   }
 
@@ -271,6 +337,7 @@ class ScreenAuditor {
       } catch (_) {}
     }
     this._ps = null;
+    this._ready = false;
   }
 }
 
