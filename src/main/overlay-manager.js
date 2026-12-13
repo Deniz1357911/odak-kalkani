@@ -61,6 +61,7 @@ class OverlayManager {
 
       win.setAlwaysOnTop(true, 'screen-saver');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      win.setContentProtection(true);
       win.setIgnoreMouseEvents(this.clickThrough, { forward: true });
       win.loadURL(this.overlayUrl).catch(() => {});
 

@@ -300,11 +300,28 @@ test('eye-gaze drift triggers look_away even with straight head', () => {
 
   const gazeAway = {
     headPose: { yaw: 0, pitch: 0, roll: 0 },
-    blendshapes: { eyeBlinkLeft: 0.1, eyeBlinkRight: 0.1, eyeLookOutLeft: 0.8 }
+    blendshapes: {
+      eyeBlinkLeft: 0.1,
+      eyeBlinkRight: 0.1,
+      eyeLookOutLeft: 0.82,
+      eyeLookInRight: 0.75
+    }
   };
 
-  ev.evaluateFrame(focusedFrame(1200, gazeAway));
-  const res = ev.evaluateFrame(focusedFrame(3400, gazeAway));
+  // Single-eye jitter must NOT trigger
+  ev.evaluateFrame(focusedFrame(1100, {
+    headPose: { yaw: 0, pitch: 0, roll: 0 },
+    blendshapes: { eyeBlinkLeft: 0.1, eyeBlinkRight: 0.1, eyeLookOutLeft: 0.82, eyeLookInRight: 0.2 }
+  }));
+  let res = ev.evaluateFrame(focusedFrame(3500, {
+    headPose: { yaw: 0, pitch: 0, roll: 0 },
+    blendshapes: { eyeBlinkLeft: 0.1, eyeBlinkRight: 0.1, eyeLookOutLeft: 0.82, eyeLookInRight: 0.2 }
+  }));
+  assert.equal(res.state, SESSION_STATES.MONITORING);
+
+  // Both eyes drifting strongly triggers ALERT
+  ev.evaluateFrame(focusedFrame(4000, gazeAway));
+  res = ev.evaluateFrame(focusedFrame(6200, gazeAway));
   assert.equal(res.state, SESSION_STATES.ALERT);
   assert.equal(res.category, 'look_away');
 });
@@ -332,5 +349,35 @@ test('screenAlert triggers WARNING then ALERT and recovers when back on task', (
   assert.equal(res.state, SESSION_STATES.ALERT);
 
   res = ev.evaluateFrame(focusedFrame(5100, { screenAlert: null }));
+  assert.equal(res.state, SESSION_STATES.MONITORING);
+});
+
+test('rapid recovery clears internal rolling buffers cleanly without re-triggering', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ graceSec: 1.0, recoverySec: 0.8 });
+  ev.start(1000);
+
+  const phoneHit = {
+    objects: [
+      { label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } },
+      { label: 'cell phone', score: 0.85, box: { xMin: 0.4, yMin: 0.3, xMax: 0.5, yMax: 0.5 } }
+    ],
+    handBoxes: [{ xMin: 0.38, yMin: 0.28, xMax: 0.52, yMax: 0.52 }]
+  };
+
+  ev.evaluateFrame(focusedFrame(1100, phoneHit));
+  ev.evaluateFrame(focusedFrame(1300, phoneHit));
+  let res = ev.evaluateFrame(focusedFrame(2400, phoneHit));
+  assert.equal(res.state, SESSION_STATES.ALERT);
+
+  // Clean frames for 0.9s (> recoverySec 0.8s)
+  ev.evaluateFrame(focusedFrame(2600));
+  res = ev.evaluateFrame(focusedFrame(3500));
+  assert.equal(res.state, SESSION_STATES.MONITORING);
+  assert.equal(ev._phoneWindow.length, 0);
+  assert.equal(ev._objectWindow.length, 0);
+
+  // A single noisy phone frame right after recovery must NOT re-trigger
+  res = ev.evaluateFrame(focusedFrame(3700, phoneHit));
   assert.equal(res.state, SESSION_STATES.MONITORING);
 });

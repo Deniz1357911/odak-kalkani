@@ -156,6 +156,7 @@ let mjpegActive = false;
 let fpsFrames = 0;
 let lastFpsTick = performance.now();
 let lastOverlayActive = false;
+let lastOverlayKey = '';
 let lastRenderedLogCount = -1;
 let isTestingAlarm = false;
 let testAlarmTimer = null;
@@ -164,10 +165,13 @@ let lastFrameResult = null;
 let lastOllamaCheckAt = 0;
 let ollamaInFlight = false;
 let activeOllamaAlert = null;
+let activeOllamaAlertAt = 0;
 let lastScreenRuleAt = 0;
 let lastScreenVisionAt = 0;
 let screenAuditInFlight = false;
 let activeScreenAlert = null;
+let activeScreenAlertAt = 0;
+let activeScreenWindowKey = '';
 
 function isPhoneStreamSource() {
   return settings.cameraSource === 'phone' || settings.cameraSource === 'usb-phone';
@@ -593,9 +597,11 @@ function syncAlertEffects(active, reason, durationSec) {
     stageFrame.classList.add('alerting');
     stageAlertText.textContent = reason || 'DİKKAT DAĞINIKLIĞI!';
     stageAlertBanner.classList.remove('hidden');
-    if (!lastOverlayActive || Math.floor(durationSec) !== lastOverlayActive) {
+    const key = `${reason || ''}|${Math.floor(Number(durationSec || 0))}`;
+    if (!lastOverlayActive || key !== lastOverlayKey) {
       api.showOverlay({ active: true, reason, severity: 'alert', durationSec });
-      lastOverlayActive = Math.floor(durationSec) || true;
+      lastOverlayActive = true;
+      lastOverlayKey = key;
     }
   } else {
     alarm.stop();
@@ -604,6 +610,7 @@ function syncAlertEffects(active, reason, durationSec) {
     if (lastOverlayActive) {
       api.hideOverlay();
       lastOverlayActive = false;
+      lastOverlayKey = '';
     }
   }
 }
@@ -705,7 +712,10 @@ function updateSessionUi(evalRes) {
 
 async function finishSession(completedNaturally = false) {
   activeOllamaAlert = null;
+  activeOllamaAlertAt = 0;
   activeScreenAlert = null;
+  activeScreenAlertAt = 0;
+  activeScreenWindowKey = '';
   const summary = evaluator.stop(Date.now());
   syncAlertEffects(false);
   startBtn.disabled = false;
@@ -758,24 +768,38 @@ async function runOllamaSnapshot(src) {
     });
     const timeStr = new Date().toLocaleTimeString('tr-TR');
     if (res && res.distracted) {
-      const itemText = res.item && res.item !== 'yok' ? ` (${res.item})` : '';
+      const itemText = res.item && res.item !== 'yok' && res.item !== 'none' ? ` (${res.item})` : '';
       const reason = res.reason || `${res.item || 'Ders dışı aktivite'} algılandı`;
       ollamaLastResult.textContent = `[${timeStr}] Dikkat dağınıklığı${itemText}: ${reason}`;
       activeOllamaAlert = {
         active: true,
         reason: `YAPAY ZEKA UYARISI${itemText.toUpperCase()}: ${reason}`
       };
+      activeOllamaAlertAt = Date.now();
     } else {
       ollamaLastResult.textContent = `[${timeStr}] Odaklanıyor (${res?.reason || 'normal'})`;
       activeOllamaAlert = null;
+      activeOllamaAlertAt = 0;
     }
     return res;
   } catch (err) {
     ollamaLastResult.textContent = `Ollama hatası: ${err.message}`;
     activeOllamaAlert = null;
+    activeOllamaAlertAt = 0;
     return null;
   } finally {
     ollamaInFlight = false;
+  }
+}
+
+function expireStaleAiAlerts(now = Date.now()) {
+  if (activeOllamaAlert && now - activeOllamaAlertAt > 6000) {
+    activeOllamaAlert = null;
+    activeOllamaAlertAt = 0;
+  }
+  if (activeScreenAlert && now - activeScreenAlertAt > 8000) {
+    activeScreenAlert = null;
+    activeScreenAlertAt = 0;
   }
 }
 
@@ -783,7 +807,11 @@ function maybeCheckOllama(src) {
   if (!settings.ollamaEnabled || ollamaInFlight) return;
   const hasHands = Boolean(lastFrameResult?.handBoxes && lastFrameResult.handBoxes.length > 0);
   const baseInterval = Math.max(3, Number(settings.ollamaIntervalSec || 4)) * 1000;
-  const intervalMs = hasHands ? Math.min(2000, baseInterval) : baseInterval;
+  const intervalMs = activeOllamaAlert
+    ? 1200
+    : hasHands
+      ? Math.min(2000, baseInterval)
+      : baseInterval;
   const now = Date.now();
   if (now - lastOllamaCheckAt < intervalMs) return;
   lastOllamaCheckAt = now;
@@ -805,6 +833,9 @@ async function runScreenAudit(runVision) {
     });
     const timeStr = new Date().toLocaleTimeString('tr-TR');
     const winLabel = res.windowTitle || res.processName || 'Bilinmeyen pencere';
+    const winKey = `${res.processName || ''}|${res.windowTitle || ''}`;
+    const windowChanged = Boolean(activeScreenWindowKey && winKey !== activeScreenWindowKey);
+    activeScreenWindowKey = winKey;
     screenActiveWinText.textContent = `[${timeStr}] Pencere: ${winLabel}`;
 
     if (res.distracted) {
@@ -815,10 +846,15 @@ async function runScreenAudit(runVision) {
         reason: res.reason,
         category: res.category
       };
-    } else {
+      activeScreenAlertAt = Date.now();
+    } else if (runVision || res.usedVision || res.ruleStatus === 'on_task' || windowChanged) {
       screenAuditDot.className = 'badge-dot connected';
       screenAuditStatusText.textContent = `Monitör Odaklı (${res.reason || 'Ders'})`;
       activeScreenAlert = null;
+      activeScreenAlertAt = 0;
+      if (windowChanged && res.ruleStatus === 'needs_vision') {
+        lastScreenVisionAt = 0; // Promptly audit new ambiguous window
+      }
     }
     return res;
   } catch (err) {
@@ -835,8 +871,12 @@ function maybeAuditScreen() {
     settings.postureProfile === 'hybrid' || settings.postureProfile === 'screen';
   if (!settings.screenMonitorEnabled || !isScreenProfile) {
     activeScreenAlert = null;
+    activeScreenAlertAt = 0;
     return;
   }
+
+  // Give camera recovery priority when camera Ollama alert is active
+  if (activeOllamaAlert) return;
 
   const now = Date.now();
   const visionIntervalMs = activeScreenAlert
@@ -891,6 +931,13 @@ function renderPreviewLoop() {
 
 // Background-safe AI detection loop (~9 FPS, continues when minimized)
 function runDetectionTick() {
+  const sessionActive =
+    evaluator.state === SESSION_STATES.MONITORING ||
+    evaluator.state === SESSION_STATES.WARNING ||
+    evaluator.state === SESSION_STATES.ALERT;
+
+  expireStaleAiAlerts(Date.now());
+
   const src = getActiveFrameSource();
   if (src) {
     try {
@@ -899,11 +946,6 @@ function runDetectionTick() {
         frameResult = vision.analyzeFrame(src.el, src.w, src.h);
         lastFrameResult = frameResult;
       }
-
-      const sessionActive =
-        evaluator.state === SESSION_STATES.MONITORING ||
-        evaluator.state === SESSION_STATES.WARNING ||
-        evaluator.state === SESSION_STATES.ALERT;
 
       if (sessionActive) {
         maybeCheckOllama(src);
@@ -936,6 +978,22 @@ function runDetectionTick() {
       }
     } catch (err) {
       console.warn('Kare işleme hatası:', err);
+    }
+  } else if (sessionActive) {
+    maybeAuditScreen();
+    const evalRes = evaluator.evaluateFrame({
+      nowMs: Date.now(),
+      objects: [],
+      handBoxes: [],
+      facePresent: true,
+      externalAiAlert: activeOllamaAlert,
+      screenAlert: activeScreenAlert
+    });
+    if (evalRes.sessionCompleted) {
+      finishSession(true);
+    } else {
+      updateSessionUi(evalRes);
+      syncAlertEffects(evalRes.activeAlert, evalRes.reason, evalRes.distractionDurationSec);
     }
   }
 

@@ -24,7 +24,7 @@ const DEFAULT_SETTINGS = {
   absenceGraceSec: 4.0,
   lookAwayGraceSec: 3.0,
   sleepGraceSec: 6.0,
-  recoverySec: 1.5,
+  recoverySec: 0.8,
   confidenceThreshold: 0.35,
   alarmSound: 'siren',
   alarmVolume: 0.85,

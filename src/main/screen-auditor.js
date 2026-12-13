@@ -199,6 +199,7 @@ class ScreenAuditor {
     if (rule.status === 'on_task') {
       return {
         distracted: false,
+        ruleStatus: rule.status,
         category: rule.category,
         reason: rule.reason,
         windowTitle: win.title,
@@ -210,6 +211,7 @@ class ScreenAuditor {
     if (rule.status === 'distracted') {
       return {
         distracted: true,
+        ruleStatus: rule.status,
         category: rule.category,
         reason: rule.reason,
         windowTitle: win.title,
@@ -221,6 +223,7 @@ class ScreenAuditor {
     if (!useOllama || !runVision || !this.ollamaManager) {
       return {
         distracted: false,
+        ruleStatus: rule.status,
         category: 'study',
         reason: '',
         windowTitle: win.title,

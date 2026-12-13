@@ -71,32 +71,32 @@ export const POSTURE_PROFILES = {
   hybrid: {
     id: 'hybrid',
     label: 'Hibrit (Ekran + Defter)',
-    maxYaw: 28,
-    minPitch: -54,
-    maxPitch: 18,
+    maxYaw: 32,
+    minPitch: -55,
+    maxPitch: 24,
     calibratedMaxYaw: 26,
-    calibratedMinPitch: -46,
-    calibratedMaxPitch: 18
+    calibratedMinPitch: -48,
+    calibratedMaxPitch: 20
   },
   desk: {
     id: 'desk',
     label: 'Defter / Kitap',
-    maxYaw: 28,
+    maxYaw: 30,
     minPitch: -62,
-    maxPitch: 8,
+    maxPitch: 14,
     calibratedMaxYaw: 24,
-    calibratedMinPitch: -20,
+    calibratedMinPitch: -22,
     calibratedMaxPitch: 16
   },
   screen: {
     id: 'screen',
     label: 'Bilgisayar / Ekran',
-    maxYaw: 25,
-    minPitch: -22,
-    maxPitch: 18,
+    maxYaw: 28,
+    minPitch: -24,
+    maxPitch: 24,
     calibratedMaxYaw: 22,
     calibratedMinPitch: -18,
-    calibratedMaxPitch: 16
+    calibratedMaxPitch: 18
   }
 };
 
@@ -130,7 +130,7 @@ export const DEFAULT_SETTINGS = {
   absenceGraceSec: 4.0,
   lookAwayGraceSec: 3.0,
   sleepGraceSec: 6.0,
-  recoverySec: 1.5,
+  recoverySec: 0.8,
   confidenceThreshold: 0.35,
   alarmSound: 'siren', // 'siren' | 'beep' | 'classic' | 'custom'
   alarmVolume: 0.85,
@@ -622,10 +622,12 @@ export class FocusSessionEvaluator {
 
       const eyeDrift = Boolean(
         blendshapes &&
-          (Number(blendshapes.eyeLookOutLeft ?? 0) > 0.68 ||
-            Number(blendshapes.eyeLookOutRight ?? 0) > 0.68 ||
-            (Number(blendshapes.eyeLookUpLeft ?? 0) > 0.68 &&
-              Number(blendshapes.eyeLookUpRight ?? 0) > 0.68))
+          ((Number(blendshapes.eyeLookOutLeft ?? 0) > 0.78 &&
+            Number(blendshapes.eyeLookInRight ?? 0) > 0.70) ||
+            (Number(blendshapes.eyeLookOutRight ?? 0) > 0.78 &&
+              Number(blendshapes.eyeLookInLeft ?? 0) > 0.70) ||
+            (Number(blendshapes.eyeLookUpLeft ?? 0) > 0.80 &&
+              Number(blendshapes.eyeLookUpRight ?? 0) > 0.80))
       );
 
       const outOfBounds =
@@ -704,7 +706,7 @@ export class FocusSessionEvaluator {
 
     // State Transitions
     const graceMs = Math.max(0, Number(this.settings.graceSec ?? 2.0)) * 1000;
-    const recoveryMs = Math.max(0.2, Number(this.settings.recoverySec ?? 1.5)) * 1000;
+    const recoveryMs = Math.max(0.2, Number(this.settings.recoverySec ?? 0.8)) * 1000;
     let warningProgress = 0;
 
     if (detectedReason) {
@@ -769,6 +771,11 @@ export class FocusSessionEvaluator {
           this._pendingCategory = null;
           this._pendingStartTs = null;
           this._recoveryStartTs = null;
+          this._phoneWindow = [];
+          this._objectWindow = [];
+          this._absenceStartTs = null;
+          this._lookAwayStartTs = null;
+          this._drowsyStartTs = null;
         }
       }
     }

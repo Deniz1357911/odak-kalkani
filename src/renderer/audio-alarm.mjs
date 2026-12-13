@@ -31,6 +31,12 @@ export class AlarmAudioEngine {
 
   _stopActiveNodes() {
     for (const node of this._activeNodes) {
+      try {
+        if (node && node.gain && this.ctx) {
+          node.gain.cancelScheduledValues(this.ctx.currentTime);
+          node.gain.setValueAtTime(0, this.ctx.currentTime);
+        }
+      } catch (_) {}
       try { node.stop(); } catch (_) {}
       try { node.disconnect(); } catch (_) {}
     }

@@ -204,7 +204,11 @@ class OllamaManager {
   async analyzeFrame({ baseUrl, model, imageBase64 }) {
     const cleanBase = String(baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
     const prompt =
-      'Bu çalışma kamerası görüntüsünü dikkatle incele. Kişi masada ders çalışıyorsa (yalnızca kalem/kurşun kalem/fosforlu kalem, kitap, defter, silgi, bilgisayar, klavye, fare veya kısa su içme normaldir) distracted=false döndür. Ancak kişi elinde telefon tutuyorsa VEYA elinde slime, anahtarlık, stres çarkı/stres topu, oyuncak, figür, kumanda, oyun kolu, kozmetik, takı veya dersle ilgisiz HERHANGİ bir nesne tutup oynuyorsa ya da masadan kalkmış/uyuyorsa mutlaka distracted=true döndür. Sadece geçerli JSON döndür: {"distracted": boolean, "category": "phone"|"object"|"absence"|"study", "item": "tutulan nesne adı veya yok", "reason": "kısa Türkçe açıklama"}';
+      'Look carefully at this webcam photo of a student at a desk.\n' +
+      'Default is distracted=false (studying or normal).\n' +
+      'Set distracted=true ONLY IF you CLEARLY see the person actively holding/playing with a phone or a non-study object (like slime, keychain, toy, game controller, snack) in their hands right now, OR the chair is completely empty.\n' +
+      'If the person is sitting normally, looking at the screen/book, writing with a pen, or hands are empty/not clearly holding a distraction, distracted MUST be false.\n' +
+      'Never guess or copy example words. Reply ONLY as valid JSON: {"distracted": boolean, "category": "phone"|"object"|"absence"|"study", "item": "clearly seen object or none", "reason": "kısa Türkçe açıklama (distracted=false ise boş)"}';
 
     const data = await requestJson(
       `${cleanBase}/api/generate`,
@@ -227,22 +231,34 @@ class OllamaManager {
     const match = text.match(/\{[\s\S]*\}/);
     if (match) {
       const parsed = JSON.parse(match[0]);
+      const item = String(parsed.item || '').trim();
+      const category = String(parsed.category || '').trim();
+      const itemLower = item.toLowerCase();
+      const emptyItem = !item || itemLower === 'none' || itemLower === 'yok';
+      let distracted = Boolean(parsed.distracted);
+      if (distracted && category === 'study' && emptyItem) {
+        distracted = false;
+      }
+      if (distracted && category === 'object' && emptyItem) {
+        distracted = false;
+      }
       return {
-        distracted: Boolean(parsed.distracted),
-        category: String(parsed.category || ''),
-        item: String(parsed.item || ''),
-        reason: String(parsed.reason || '')
+        distracted,
+        category,
+        item,
+        reason: distracted ? String(parsed.reason || '') : ''
       };
     }
-    return { distracted: false, category: 'study', item: '', reason: text.slice(0, 120) };
+    return { distracted: false, category: 'study', item: '', reason: '' };
   }
 
   async analyzeScreen({ baseUrl, model, imageBase64, windowTitle, processName }) {
     const cleanBase = String(baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-    const prompt = `Bu bilgisayar ekran görüntüsünü analiz et. Aktif pencere: "${windowTitle || ''}" (${processName || ''}).
-Kullanıcı şu anda DERS çalışıyor / soru çözümü izliyor / kod veya ödev yapıyor olabilir mi, yoksa DERS DIŞI bir şeyle (oyun, eğlence/komedi/vlog/müzik videosu, sosyal medya, dizi/film, sohbet/forum) mi ilgileniyor?
-Not: YouTube veya web tarayıcısında ders anlatımı, soru çözümü, akademik makale, PDF, notlar, IDE veya OdakKalkanı uygulaması varsa on_task=true döndür. Oyun, eğlence videosu, sosyal medya, alışveriş veya ders dışı site varsa on_task=false döndür.
-Sadece geçerli JSON döndür: {"on_task": boolean, "category": "study"|"game"|"video"|"social"|"other", "reason": "kısa Türkçe açıklama"}`;
+    const prompt =
+      `Look at this desktop screenshot. Active window: "${windowTitle || ''}" (${processName || ''}).\n` +
+      'Default is on_task=true unless you CLEARLY see a video game, social media feed, movie/TV show, or non-educational entertainment video.\n' +
+      'Study videos/lectures/question-solving on YouTube, PDFs, notes, IDEs, browsers with study material, or OdakKalkanı MUST be on_task=true.\n' +
+      'Never guess or copy example words. Reply ONLY as valid JSON: {"on_task": boolean, "category": "study"|"game"|"video"|"social"|"other", "reason": "kısa Türkçe açıklama (on_task=true ise boş)"}';
 
     const data = await requestJson(
       `${cleanBase}/api/generate`,
@@ -265,10 +281,11 @@ Sadece geçerli JSON döndür: {"on_task": boolean, "category": "study"|"game"|"
     const match = text.match(/\{[\s\S]*\}/);
     if (match) {
       const parsed = JSON.parse(match[0]);
+      const onTask = Boolean(parsed.on_task);
       return {
-        onTask: Boolean(parsed.on_task),
-        category: String(parsed.category || 'other'),
-        reason: String(parsed.reason || '')
+        onTask,
+        category: String(parsed.category || 'study'),
+        reason: onTask ? '' : String(parsed.reason || '')
       };
     }
     return { onTask: true, category: 'study', reason: '' };
