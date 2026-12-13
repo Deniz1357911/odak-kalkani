@@ -252,6 +252,22 @@
           </div>
 
           <div class="card">
+            <h3>Nazik Hatırlatıcılar (Minik Bip-Bip)</h3>
+            <label class="check-item">
+              <input type="checkbox" id="gentleNudgeEnabledToggle" checked />
+              <span>Nazik hatırlatıcı açık (daha sakin minik bip-bip)</span>
+            </label>
+            <div class="check-grid">
+              <label class="check-item"><input type="checkbox" id="nailBitingToggle" checked /> Tırnak yeme algıla</label>
+              <label class="check-item"><input type="checkbox" id="postureCheckToggle" checked /> Duruş / kamburluk düzeltme</label>
+            </div>
+            <button type="button" id="testGentleBeepBtn" class="btn secondary small">
+              Minik Bip-Bip Test Et
+            </button>
+            <p class="muted-note">Kırmızı alarm çalmaz; sadece kısa, sakin iki minik bip sesi ve ufak hatırlatma gösterir.</p>
+          </div>
+
+          <div class="card">
             <h3>Zamanlama &amp; Hassasiyet</h3>
             <div class="slider-row">
               <div class="slider-head">
@@ -280,9 +296,9 @@
             <div class="slider-row">
               <div class="slider-head">
                 <span>Algılama Güven Eşiği</span>
-                <strong id="confidenceVal">%35</strong>
+                <strong id="confidenceVal">%45</strong>
               </div>
-              <input id="confidenceRange" type="range" min="0.20" max="0.65" step="0.05" value="0.35" />
+              <input id="confidenceRange" type="range" min="0.20" max="0.65" step="0.05" value="0.45" />
             </div>
           </div>
 

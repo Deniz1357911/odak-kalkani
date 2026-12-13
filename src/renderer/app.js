@@ -88,6 +88,10 @@ const catSnacks = document.getElementById('catSnacks');
 const catDrinks = document.getElementById('catDrinks');
 const catToys = document.getElementById('catToys');
 const drowsinessToggle = document.getElementById('drowsinessToggle');
+const gentleNudgeEnabledToggle = document.getElementById('gentleNudgeEnabledToggle');
+const nailBitingToggle = document.getElementById('nailBitingToggle');
+const postureCheckToggle = document.getElementById('postureCheckToggle');
+const testGentleBeepBtn = document.getElementById('testGentleBeepBtn');
 
 const graceSecRange = document.getElementById('graceSecRange');
 const graceSecVal = document.getElementById('graceSecVal');
@@ -157,6 +161,8 @@ let fpsFrames = 0;
 let lastFpsTick = performance.now();
 let lastOverlayActive = false;
 let lastOverlayKey = '';
+let lastGentleBeepAt = 0;
+let lastGentleType = null;
 let lastRenderedLogCount = -1;
 let isTestingAlarm = false;
 let testAlarmTimer = null;
@@ -229,6 +235,11 @@ function applySettingsToUi() {
   catDrinks.checked = Boolean(settings.categories.drinks);
   catToys.checked = Boolean(settings.categories.toysAndOther);
   drowsinessToggle.checked = Boolean(settings.drowsinessEnabled);
+  gentleNudgeEnabledToggle.checked = settings.gentleNudgeEnabled !== false;
+  nailBitingToggle.checked = settings.nailBitingEnabled !== false;
+  postureCheckToggle.checked = settings.postureCheckEnabled !== false;
+  nailBitingToggle.disabled = !gentleNudgeEnabledToggle.checked;
+  postureCheckToggle.disabled = !gentleNudgeEnabledToggle.checked;
 
   graceSecRange.value = settings.graceSec;
   graceSecVal.textContent = `${Number(settings.graceSec).toFixed(1)} sn`;
@@ -312,6 +323,7 @@ function renderLanInfo(info) {
 
 function updatePhoneStatusUi(status) {
   if (!status) return;
+  if (lanInfo) lanInfo.phoneStatus = status;
   if (status.connected) {
     phoneConnDot.className = 'badge-dot connected';
     phoneConnText.textContent = 'Telefon bağlı — Canlı yayın aktif';
@@ -590,28 +602,57 @@ function getActiveFrameSource() {
   return null;
 }
 
-function syncAlertEffects(active, reason, durationSec) {
+function syncAlertEffects(active, reason, durationSec, gentleNudge = null) {
   if (isTestingAlarm) return;
   if (active) {
+    lastGentleType = null;
     alarm.start();
     stageFrame.classList.add('alerting');
+    stageAlertBanner.classList.remove('gentle', 'hidden');
     stageAlertText.textContent = reason || 'DİKKAT DAĞINIKLIĞI!';
-    stageAlertBanner.classList.remove('hidden');
-    const key = `${reason || ''}|${Math.floor(Number(durationSec || 0))}`;
+    const key = `alert|${reason || ''}|${Math.floor(Number(durationSec || 0))}`;
     if (!lastOverlayActive || key !== lastOverlayKey) {
       api.showOverlay({ active: true, reason, severity: 'alert', durationSec });
       lastOverlayActive = true;
       lastOverlayKey = key;
     }
-  } else {
-    alarm.stop();
-    stageFrame.classList.remove('alerting');
-    stageAlertBanner.classList.add('hidden');
-    if (lastOverlayActive) {
-      api.hideOverlay();
-      lastOverlayActive = false;
-      lastOverlayKey = '';
+    return;
+  }
+
+  alarm.stop();
+  stageFrame.classList.remove('alerting');
+
+  if (gentleNudge && gentleNudge.active) {
+    const now = Date.now();
+    if (lastGentleType !== gentleNudge.type || now - lastGentleBeepAt >= 4500) {
+      alarm.playGentleBeep();
+      lastGentleBeepAt = now;
+      lastGentleType = gentleNudge.type;
     }
+    stageAlertBanner.classList.add('gentle');
+    stageAlertBanner.classList.remove('hidden');
+    stageAlertText.textContent = gentleNudge.reason || 'Küçük bir hatırlatma';
+    const key = `gentle|${gentleNudge.type}|${gentleNudge.reason || ''}`;
+    if (!lastOverlayActive || key !== lastOverlayKey) {
+      api.showOverlay({
+        active: true,
+        reason: gentleNudge.reason,
+        severity: 'gentle',
+        durationSec: 0
+      });
+      lastOverlayActive = true;
+      lastOverlayKey = key;
+    }
+    return;
+  }
+
+  lastGentleType = null;
+  stageAlertBanner.classList.remove('gentle');
+  stageAlertBanner.classList.add('hidden');
+  if (lastOverlayActive) {
+    api.hideOverlay();
+    lastOverlayActive = false;
+    lastOverlayKey = '';
   }
 }
 
@@ -914,7 +955,8 @@ function renderPreviewLoop() {
         src.w,
         src.h,
         lastFrameResult,
-        evaluator.state === SESSION_STATES.ALERT
+        evaluator.state === SESSION_STATES.ALERT,
+        settings.categories
       );
     }
 
@@ -969,11 +1011,19 @@ function runDetectionTick() {
           finishSession(true);
         } else {
           updateSessionUi(evalRes);
-          syncAlertEffects(evalRes.activeAlert, evalRes.reason, evalRes.distractionDurationSec);
+          syncAlertEffects(
+            evalRes.activeAlert,
+            evalRes.reason,
+            evalRes.distractionDurationSec,
+            evalRes.gentleNudge
+          );
         }
       } else if (frameResult) {
         if (frameResult.facePresent && frameResult.headPose) {
           evaluator.lastValidPose = frameResult.headPose;
+        }
+        if (frameResult.facePresent && frameResult.faceMetrics) {
+          evaluator.lastValidFaceMetrics = frameResult.faceMetrics;
         }
       }
     } catch (err) {
@@ -993,7 +1043,12 @@ function runDetectionTick() {
       finishSession(true);
     } else {
       updateSessionUi(evalRes);
-      syncAlertEffects(evalRes.activeAlert, evalRes.reason, evalRes.distractionDurationSec);
+      syncAlertEffects(
+        evalRes.activeAlert,
+        evalRes.reason,
+        evalRes.distractionDurationSec,
+        evalRes.gentleNudge
+      );
     }
   }
 
@@ -1056,7 +1111,10 @@ function bindEvents() {
 
   // Calibration
   calibrateBtn.addEventListener('click', () => {
-    const ok = evaluator.calibrate();
+    const ok = evaluator.calibrate(
+      lastFrameResult?.headPose || evaluator.lastValidPose,
+      lastFrameResult?.faceMetrics || evaluator.lastValidFaceMetrics
+    );
     calibrateBtn.textContent = ok ? 'Duruş Kalibre Edildi ✓' : 'Yüz Algılanamadı!';
     setTimeout(() => {
       calibrateBtn.textContent = 'Mevcut Duruşumu Normal Say';
@@ -1203,6 +1261,24 @@ function bindEvents() {
   drowsinessToggle.addEventListener('change', () =>
     savePartialSettings({ drowsinessEnabled: drowsinessToggle.checked })
   );
+
+  gentleNudgeEnabledToggle.addEventListener('change', async () => {
+    await savePartialSettings({ gentleNudgeEnabled: gentleNudgeEnabledToggle.checked });
+    applySettingsToUi();
+  });
+
+  nailBitingToggle.addEventListener('change', () =>
+    savePartialSettings({ nailBitingEnabled: nailBitingToggle.checked })
+  );
+
+  postureCheckToggle.addEventListener('change', () =>
+    savePartialSettings({ postureCheckEnabled: postureCheckToggle.checked })
+  );
+
+  testGentleBeepBtn.addEventListener('click', () => {
+    alarm.configure({ volume: settings.alarmVolume });
+    alarm.playGentleBeep();
+  });
 
   graceSecRange.addEventListener('input', () => {
     graceSecVal.textContent = `${Number(graceSecRange.value).toFixed(1)} sn`;

@@ -1,5 +1,7 @@
 import {
   ALLOWED_STUDY_LABELS,
+  IGNORED_BACKGROUND_LABELS,
+  buildForbiddenLabelMap,
   getTurkishObjectLabel,
   handLandmarksToBox,
   matrixToHeadPose
@@ -109,12 +111,52 @@ export class VisionEngine {
     }
 
     const handBoxes = [];
+    const fingertips = [];
+    const tipIndices = [4, 8, 12, 16, 20];
     for (const lm of handRes?.landmarks || []) {
       const box = handLandmarksToBox(lm);
       if (box) handBoxes.push(box);
+      for (const idx of tipIndices) {
+        const pt = lm[idx];
+        if (pt && typeof pt.x === 'number' && typeof pt.y === 'number') {
+          fingertips.push({ x: pt.x, y: pt.y });
+        }
+      }
     }
 
-    const facePresent = Boolean(faceRes?.faceLandmarks && faceRes.faceLandmarks.length > 0);
+    const faceLm = faceRes?.faceLandmarks?.[0] || null;
+    const facePresent = Boolean(faceLm && faceLm.length > 0);
+    let mouthBox = null;
+    let faceMetrics = null;
+    if (facePresent) {
+      const mouthPts = [faceLm[13], faceLm[14], faceLm[61], faceLm[291]].filter(Boolean);
+      if (mouthPts.length >= 2) {
+        let mxMin = 1, myMin = 1, mxMax = 0, myMax = 0;
+        for (const p of mouthPts) {
+          if (p.x < mxMin) mxMin = p.x;
+          if (p.y < myMin) myMin = p.y;
+          if (p.x > mxMax) mxMax = p.x;
+          if (p.y > myMax) myMax = p.y;
+        }
+        mouthBox = {
+          xMin: Math.max(0, mxMin - 0.015),
+          yMin: Math.max(0, myMin - 0.015),
+          xMax: Math.min(1, mxMax + 0.015),
+          yMax: Math.min(1, myMax + 0.015)
+        };
+      }
+
+      const forehead = faceLm[10];
+      const chin = faceLm[152];
+      const leftEye = faceLm[33];
+      const rightEye = faceLm[263];
+      if (forehead && chin && leftEye && rightEye) {
+        faceMetrics = {
+          centerY: (forehead.y + chin.y) / 2,
+          eyeDist: Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y)
+        };
+      }
+    }
     let headPose = null;
     if (faceRes?.facialTransformationMatrixes && faceRes.facialTransformationMatrixes.length > 0) {
       headPose = matrixToHeadPose(faceRes.facialTransformationMatrixes[0]);
@@ -157,28 +199,34 @@ export class VisionEngine {
       nowMs: Date.now(),
       objects,
       handBoxes,
+      fingertips,
       facePresent,
       headPose,
       blendshapes,
-      faceLandmarks: faceRes?.faceLandmarks?.[0] || null
+      mouthBox,
+      faceMetrics,
+      faceLandmarks: faceLm
     };
   }
 
-  drawOverlays(ctx, width, height, frameResult, isAlerting = false) {
+  drawOverlays(ctx, width, height, frameResult, isAlerting = false, categories = null) {
     if (!ctx || !frameResult) return;
     ctx.save();
     ctx.lineWidth = 2;
     ctx.font = '600 13px "Segoe UI", sans-serif';
+    const forbiddenMap = buildForbiddenLabelMap(categories);
 
     // Draw objects
     for (const obj of frameResult.objects) {
-      if (obj.label === 'person') continue;
+      if (obj.label === 'person' || IGNORED_BACKGROUND_LABELS.has(obj.label)) continue;
+      const isAllowed = ALLOWED_STUDY_LABELS.has(obj.label);
+      const isForbidden = forbiddenMap.has(obj.label);
+      if (!isAllowed && !isForbidden) continue;
+
       const x = obj.box.xMin * width;
       const y = obj.box.yMin * height;
       const w = (obj.box.xMax - obj.box.xMin) * width;
       const h = (obj.box.yMax - obj.box.yMin) * height;
-
-      const isAllowed = ALLOWED_STUDY_LABELS.has(obj.label);
       const color = isAllowed ? '#22c55e' : '#ef4444';
 
       ctx.strokeStyle = color;

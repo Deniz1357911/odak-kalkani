@@ -32,6 +32,30 @@
     .overlay-root.active {
       display: flex;
     }
+    .overlay-root.gentle {
+      background: transparent;
+      box-shadow: none;
+      animation: none;
+    }
+    .overlay-root.gentle .alert-card {
+      background: rgba(15, 23, 42, 0.92);
+      border: 2px solid #f59e0b;
+      padding: 12px 22px;
+      border-radius: 14px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    }
+    .overlay-root.gentle .alert-badge {
+      background: #f59e0b;
+      color: #0f172a;
+      margin-bottom: 6px;
+    }
+    .overlay-root.gentle .alert-reason {
+      font-size: 18px;
+    }
+    .overlay-root.gentle .alert-meta {
+      color: #fde68a;
+      font-size: 12px;
+    }
     @keyframes pulseRed {
       from {
         background: rgba(220, 38, 38, 0.12);
@@ -103,7 +127,7 @@
 <body>
   <div id="overlayRoot" class="overlay-root">
     <div class="alert-card">
-      <div class="alert-badge">ODAKKALKANI KIRMIZI ALARM</div>
+      <div id="alertBadge" class="alert-badge">ODAKKALKANI KIRMIZI ALARM</div>
       <h1 id="alertReason" class="alert-reason">DİKKAT DAĞINIKLIĞI TESPİT EDİLDİ!</h1>
       <p id="alertMeta" class="alert-meta">Derse döndüğünde uyarı otomatik kapanacaktır.</p>
       <div id="alertActions" class="alert-actions">

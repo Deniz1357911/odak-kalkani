@@ -101,19 +101,58 @@
 
   async function startCamera() {
     stopCamera();
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      throw new Error('Bu tarayıcıda kamera izni açılamadı. Lütfen adresi Google Chrome ile aç.');
+    }
+
     const { width, height } = parseResolution();
     const facingMode = facingSelect.value;
     const fps = Math.max(4, Math.min(60, Number(fpsSelect.value) || 12));
 
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: { ideal: facingMode },
-        width: { ideal: width },
-        height: { ideal: height },
-        frameRate: { ideal: fps, max: 60 }
+    const candidates = [
+      {
+        audio: false,
+        video: {
+          facingMode: { ideal: facingMode },
+          width: { ideal: width },
+          height: { ideal: height },
+          frameRate: { ideal: fps }
+        }
+      },
+      {
+        audio: false,
+        video: {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      },
+      {
+        audio: false,
+        video: { facingMode: { ideal: facingMode } }
+      },
+      {
+        audio: false,
+        video: true
       }
-    });
+    ];
+
+    let lastErr = null;
+    for (const constraints of candidates) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+          throw err;
+        }
+      }
+    }
+
+    if (!stream) {
+      throw lastErr || new Error('Kamera açılamadı.');
+    }
 
     video.srcObject = stream;
     await video.play();

@@ -462,7 +462,7 @@ class LanServer {
   }
 
   getUsbPhoneUrl() {
-    return `http://localhost:${this.httpPort}/phone?pin=${this.pin}&mode=usb`;
+    return `http://127.0.0.1:${this.httpPort}/phone?pin=${this.pin}&mode=usb`;
   }
 
   setSelectedIp(ip) {

@@ -206,9 +206,10 @@ class OllamaManager {
     const prompt =
       'Look carefully at this webcam photo of a student at a desk.\n' +
       'Default is distracted=false (studying or normal).\n' +
-      'Set distracted=true ONLY IF you CLEARLY see the person actively holding/playing with a phone or a non-study object (like slime, keychain, toy, game controller, snack) in their hands right now, OR the chair is completely empty.\n' +
+      'Set distracted=true ONLY IF you CLEARLY see the person actively holding/playing with a smartphone or a non-study object (like slime, keychain, toy, game controller, snack) in their hands right now.\n' +
+      'Do NOT mistake dark rectangles, notebooks, pens, hands, keyboards, or shadows for a smartphone. Do NOT report absence unless the person is completely gone.\n' +
       'If the person is sitting normally, looking at the screen/book, writing with a pen, or hands are empty/not clearly holding a distraction, distracted MUST be false.\n' +
-      'Never guess or copy example words. Reply ONLY as valid JSON: {"distracted": boolean, "category": "phone"|"object"|"absence"|"study", "item": "clearly seen object or none", "reason": "kısa Türkçe açıklama (distracted=false ise boş)"}';
+      'Never guess or copy example words. Reply ONLY as valid JSON: {"distracted": boolean, "category": "phone"|"object"|"study", "item": "clearly seen object or none", "reason": "kısa Türkçe açıklama (distracted=false ise boş)"}';
 
     const data = await requestJson(
       `${cleanBase}/api/generate`,

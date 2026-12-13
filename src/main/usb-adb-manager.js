@@ -19,7 +19,7 @@ class UsbAdbManager {
     return 'adb';
   }
 
-  _execAdb(args, timeoutMs = 5000) {
+  _execAdb(args, timeoutMs = 15000) {
     const adbPath = this.resolveAdbPath();
     return new Promise((resolve, reject) => {
       execFile(
@@ -97,6 +97,7 @@ class UsbAdbManager {
 
   async openPhoneCamera(serial, url) {
     const baseArgs = serial ? ['-s', serial] : [];
+    const quotedUrl = `'${String(url).replace(/'/g, '')}'`;
     try {
       await this._execAdb([
         ...baseArgs,
@@ -105,15 +106,31 @@ class UsbAdbManager {
         'start',
         '-a',
         'android.intent.action.VIEW',
+        '-p',
+        'com.android.chrome',
         '-d',
-        url
+        quotedUrl
       ]);
       return { ok: true };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err.stderr?.trim() || err.message
-      };
+    } catch (_) {
+      try {
+        await this._execAdb([
+          ...baseArgs,
+          'shell',
+          'am',
+          'start',
+          '-a',
+          'android.intent.action.VIEW',
+          '-d',
+          quotedUrl
+        ]);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err.stderr?.trim() || err.message
+        };
+      }
     }
   }
 }

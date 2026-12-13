@@ -14,6 +14,23 @@ export const ALLOWED_STUDY_LABELS = new Set([
   'backpack'
 ]);
 
+export const IGNORED_BACKGROUND_LABELS = new Set([
+  'bed',
+  'couch',
+  'potted plant',
+  'vase',
+  'bench',
+  'suitcase',
+  'tie',
+  'umbrella',
+  'refrigerator',
+  'oven',
+  'microwave',
+  'sink',
+  'toilet',
+  'toaster'
+]);
+
 export const DISTRACTION_CATEGORIES = {
   phone: ['cell phone'],
   electronics: ['remote', 'tv'],
@@ -126,12 +143,17 @@ export const DEFAULT_SETTINGS = {
     toysAndOther: true
   },
   drowsinessEnabled: true,
+  gentleNudgeEnabled: true,
+  nailBitingEnabled: true,
+  postureCheckEnabled: true,
+  nailBiteGraceSec: 1.8,
+  postureGraceSec: 4.0,
   graceSec: 2.0,
   absenceGraceSec: 4.0,
   lookAwayGraceSec: 3.0,
   sleepGraceSec: 6.0,
   recoverySec: 0.8,
-  confidenceThreshold: 0.35,
+  confidenceThreshold: 0.45,
   alarmSound: 'siren', // 'siren' | 'beep' | 'classic' | 'custom'
   alarmVolume: 0.85,
   customAlarmPath: '',
@@ -186,6 +208,29 @@ export function boxesNearOrOverlap(boxA, boxB, marginNorm = 0) {
     a.yMax + m < b.yMin ||
     b.yMax + m < a.yMin
   );
+}
+
+export function boxOverlapRatio(innerBox, outerBox) {
+  const a = normalizeBox(innerBox);
+  const b = normalizeBox(outerBox);
+  if (!a || !b) return 0;
+  const xOverlap = Math.max(0, Math.min(a.xMax, b.xMax) - Math.max(a.xMin, b.xMin));
+  const yOverlap = Math.max(0, Math.min(a.yMax, b.yMax) - Math.max(a.yMin, b.yMin));
+  const interArea = xOverlap * yOverlap;
+  const innerArea = (a.xMax - a.xMin) * (a.yMax - a.yMin);
+  if (innerArea <= 0) return 0;
+  return interArea / innerArea;
+}
+
+export function isPlausiblePhoneBox(box) {
+  const b = normalizeBox(box);
+  if (!b) return false;
+  const w = b.xMax - b.xMin;
+  const h = b.yMax - b.yMin;
+  if (w <= 0 || h <= 0) return false;
+  const area = w * h;
+  const aspectRatio = Math.max(w / h, h / w);
+  return area >= 0.002 && area <= 0.25 && aspectRatio <= 4.5;
 }
 
 export function handLandmarksToBox(landmarks) {
@@ -277,8 +322,12 @@ export class FocusSessionEvaluator {
     this.state = SESSION_STATES.IDLE;
     this.baseYaw = 0;
     this.basePitch = 0;
+    this.baseRoll = 0;
+    this.baseFaceY = null;
+    this.baseEyeDist = null;
     this.hasCalibration = false;
     this.lastValidPose = null;
+    this.lastValidFaceMetrics = null;
 
     this.focusedMs = 0;
     this.distractedMs = 0;
@@ -295,14 +344,16 @@ export class FocusSessionEvaluator {
     this._recoveryStartTs = null;
     this._lastPhoneCenter = null;
 
-    // Rolling windows for anti-flicker (last 4 frames)
+    // Rolling windows for anti-flicker
     this._phoneWindow = [];
     this._objectWindow = [];
 
-    // Timers for continuous absence / look-away / drowsiness
+    // Timers for continuous absence / look-away / drowsiness / gentle nudges
     this._absenceStartTs = null;
     this._lookAwayStartTs = null;
     this._drowsyStartTs = null;
+    this._nailBiteStartTs = null;
+    this._postureStartTs = null;
   }
 
   _mergeSettings(partial = {}) {
@@ -371,20 +422,29 @@ export class FocusSessionEvaluator {
     this._resetDetectors();
   }
 
-  calibrate(pose = this.lastValidPose) {
+  calibrate(pose = this.lastValidPose, faceMetrics = this.lastValidFaceMetrics) {
     if (!pose || typeof pose.yaw !== 'number' || typeof pose.pitch !== 'number') {
       return false;
     }
     this.baseYaw = pose.yaw;
     this.basePitch = pose.pitch;
+    this.baseRoll = typeof pose.roll === 'number' ? pose.roll : 0;
+    if (faceMetrics && typeof faceMetrics.centerY === 'number') {
+      this.baseFaceY = faceMetrics.centerY;
+      this.baseEyeDist = faceMetrics.eyeDist || this.baseEyeDist;
+    }
     this.hasCalibration = true;
     this._lookAwayStartTs = null;
+    this._postureStartTs = null;
     return true;
   }
 
   resetCalibration() {
     this.baseYaw = 0;
     this.basePitch = 0;
+    this.baseRoll = 0;
+    this.baseFaceY = null;
+    this.baseEyeDist = null;
     this.hasCalibration = false;
   }
 
@@ -399,6 +459,8 @@ export class FocusSessionEvaluator {
     this._absenceStartTs = null;
     this._lookAwayStartTs = null;
     this._drowsyStartTs = null;
+    this._nailBiteStartTs = null;
+    this._postureStartTs = null;
   }
 
   _pushWindow(arr, hit, maxLen = 4) {
@@ -508,6 +570,9 @@ export class FocusSessionEvaluator {
 
     const objects = Array.isArray(observation.objects) ? observation.objects : [];
     const handBoxes = Array.isArray(observation.handBoxes) ? observation.handBoxes : [];
+    const fingertips = Array.isArray(observation.fingertips) ? observation.fingertips : [];
+    const mouthBox = observation.mouthBox ? normalizeBox(observation.mouthBox) : null;
+    const faceMetrics = observation.faceMetrics || null;
     const facePresent = Boolean(observation.facePresent);
     const headPose = observation.headPose || null;
     const blendshapes = observation.blendshapes || null;
@@ -515,43 +580,70 @@ export class FocusSessionEvaluator {
     if (facePresent && headPose) {
       this.lastValidPose = headPose;
     }
+    if (facePresent && faceMetrics && typeof faceMetrics.centerY === 'number') {
+      this.lastValidFaceMetrics = faceMetrics;
+      if (this.baseFaceY == null) {
+        this.baseFaceY = faceMetrics.centerY;
+        this.baseEyeDist = faceMetrics.eyeDist || null;
+        if (headPose && typeof headPose.roll === 'number') {
+          this.baseRoll = headPose.roll;
+        }
+      }
+    }
 
-    const threshold = Number(this.settings.confidenceThreshold ?? 0.35);
+    const threshold = Number(this.settings.confidenceThreshold ?? 0.45);
     const forbiddenMap = buildForbiddenLabelMap(this.settings.categories);
+
+    const studyHardwareBoxes = objects
+      .filter((o) => {
+        const lbl = String(o.label || '').toLowerCase();
+        return (
+          (lbl === 'book' || lbl === 'laptop' || lbl === 'keyboard' || lbl === 'mouse') &&
+          Number(o.score ?? 0) >= 0.35
+        );
+      })
+      .map((o) => normalizeBox(o.box))
+      .filter(Boolean);
 
     // 1. Evaluate Phone Detection
     let phoneSignal = false;
-    const phones = objects.filter(
-      (o) =>
-        String(o.label).toLowerCase() === 'cell phone' &&
-        Number(o.score ?? 0) >= threshold &&
-        forbiddenMap.has('cell phone')
+    const minPhoneScore = Math.max(
+      threshold,
+      this.settings.phoneMode === 'strict' ? 0.45 : 0.50
     );
+    const phones = objects.filter((o) => {
+      if (String(o.label).toLowerCase() !== 'cell phone') return false;
+      if (!forbiddenMap.has('cell phone')) return false;
+      if (Number(o.score ?? 0) < minPhoneScore) return false;
+      const pBox = normalizeBox(o.box);
+      if (!isPlausiblePhoneBox(pBox)) return false;
+      const overlapsStudyItem = studyHardwareBoxes.some(
+        (sb) => boxOverlapRatio(pBox, sb) > 0.5
+      );
+      return !overlapsStudyItem;
+    });
 
     if (phones.length > 0) {
       if (this.settings.phoneMode === 'strict') {
         phoneSignal = true;
       } else {
-        // Interaction mode: phone near/in hand, held up in upper 65% of frame, moved significantly, or looked down at
         for (const phone of phones) {
           const pBox = normalizeBox(phone.box);
+          const pScore = Number(phone.score ?? 0);
           const center = boxCenter(pBox);
-          const nearHand = handBoxes.some((hb) => boxesNearOrOverlap(pBox, hb, 0.12));
-          const heldUp = center && center.y < 0.65;
+          const nearHand = handBoxes.some((hb) => boxesNearOrOverlap(pBox, hb, 0.08));
+          const heldUp = Boolean(center && center.y < 0.65 && pScore >= 0.65);
           let moved = false;
           if (center && this._lastPhoneCenter) {
             const dist = Math.hypot(
               center.x - this._lastPhoneCenter.x,
               center.y - this._lastPhoneCenter.y
             );
-            if (dist > 0.045) moved = true;
+            if (dist > 0.045 && pScore >= 0.60) moved = true;
           }
           if (center) this._lastPhoneCenter = center;
 
-          const lookingDownAtPhone =
-            facePresent && headPose && headPose.pitch - this.basePitch < -22;
-
-          if (nearHand || heldUp || moved || lookingDownAtPhone) {
+          if (nearHand || heldUp || moved) {
             phoneSignal = true;
             break;
           }
@@ -561,15 +653,20 @@ export class FocusSessionEvaluator {
       this._lastPhoneCenter = null;
     }
 
-    const phoneHits = this._pushWindow(this._phoneWindow, phoneSignal, 4);
+    const phoneHits = this._pushWindow(this._phoneWindow, phoneSignal, 5);
     const phoneConfirmed =
-      this.state === SESSION_STATES.ALERT ? phoneSignal : phoneHits >= 2;
+      this.state === SESSION_STATES.ALERT ? phoneSignal : phoneHits >= 3;
 
-    // 2. Evaluate Other Non-Study Objects (excluding cell phone & allowed study items)
+    // 2. Evaluate Other Non-Study Objects (excluding cell phone & allowed/background items)
     let objectSignal = null;
     for (const obj of objects) {
       const label = String(obj.label || '').toLowerCase();
-      if (label === 'cell phone' || label === 'person' || ALLOWED_STUDY_LABELS.has(label)) {
+      if (
+        label === 'cell phone' ||
+        label === 'person' ||
+        ALLOWED_STUDY_LABELS.has(label) ||
+        IGNORED_BACKGROUND_LABELS.has(label)
+      ) {
         continue;
       }
       if (!forbiddenMap.has(label)) continue;
@@ -785,6 +882,77 @@ export class FocusSessionEvaluator {
         ? Math.max(0, Math.round((nowMs - this._pendingStartTs) / 1000))
         : 0;
 
+    // 6. Gentle Nudge Checks (Nail Biting & Posture Correction — calm minik bip-bip)
+    let gentleNudge = { active: false, type: null, reason: null };
+    if (this.settings.gentleNudgeEnabled && this.state !== SESSION_STATES.ALERT) {
+      // 6a. Nail Biting
+      let nailHit = false;
+      if (this.settings.nailBitingEnabled && mouthBox && fingertips.length > 0) {
+        const drinkNearMouth = objects.some((o) => {
+          const lbl = String(o.label || '').toLowerCase();
+          return (
+            (lbl === 'cup' || lbl === 'bottle' || lbl === 'wine glass') &&
+            boxesNearOrOverlap(o.box, mouthBox, 0.05)
+          );
+        });
+        if (!drinkNearMouth) {
+          nailHit = fingertips.some(
+            (pt) =>
+              pt &&
+              pt.x >= mouthBox.xMin - 0.035 &&
+              pt.x <= mouthBox.xMax + 0.035 &&
+              pt.y >= mouthBox.yMin - 0.035 &&
+              pt.y <= mouthBox.yMax + 0.035
+          );
+        }
+      }
+      if (nailHit) {
+        if (this._nailBiteStartTs == null) this._nailBiteStartTs = nowMs;
+        if ((nowMs - this._nailBiteStartTs) / 1000 >= Number(this.settings.nailBiteGraceSec ?? 1.8)) {
+          gentleNudge = {
+            active: true,
+            type: 'nail_biting',
+            reason: 'Tırnaklarını yeme! Ellerini yüzünden indir.'
+          };
+        }
+      } else {
+        this._nailBiteStartTs = null;
+      }
+
+      // 6b. Posture / Slouching Correction
+      let postureHit = false;
+      if (
+        !gentleNudge.active &&
+        this.settings.postureCheckEnabled &&
+        facePresent &&
+        faceMetrics &&
+        this.baseFaceY != null
+      ) {
+        const slouched = faceMetrics.centerY - this.baseFaceY > 0.085;
+        const tooClose =
+          this.baseEyeDist && faceMetrics.eyeDist
+            ? faceMetrics.eyeDist / this.baseEyeDist > 1.28
+            : false;
+        const headSlumped = headPose ? Math.abs(headPose.roll - this.baseRoll) > 22 : false;
+        postureHit = slouched || tooClose || headSlumped;
+      }
+      if (postureHit) {
+        if (this._postureStartTs == null) this._postureStartTs = nowMs;
+        if ((nowMs - this._postureStartTs) / 1000 >= Number(this.settings.postureGraceSec ?? 4.0)) {
+          gentleNudge = {
+            active: true,
+            type: 'bad_posture',
+            reason: 'Duruşunu düzelt! Dik otur.'
+          };
+        }
+      } else {
+        this._postureStartTs = null;
+      }
+    } else {
+      this._nailBiteStartTs = null;
+      this._postureStartTs = null;
+    }
+
     return {
       state: this.state,
       activeAlert: this.state === SESSION_STATES.ALERT,
@@ -798,6 +966,7 @@ export class FocusSessionEvaluator {
           : null,
       warningProgress,
       distractionDurationSec,
+      gentleNudge,
       sessionCompleted: false,
       summary: this.getSummary(nowMs)
     };

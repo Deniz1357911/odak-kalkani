@@ -154,6 +154,29 @@ export class AlarmAudioEngine {
     }
   }
 
+  playGentleBeep() {
+    try {
+      this._ensureContext();
+      const now = this.ctx.currentTime;
+      const vol = Math.max(0.06, this.volume * 0.25);
+      const freqs = [740, 920];
+      freqs.forEach((freq, idx) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const start = now + idx * 0.11;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(vol, start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.075);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.085);
+      });
+    } catch (_) {}
+  }
+
   playCompletionChime() {
     try {
       this._ensureContext();

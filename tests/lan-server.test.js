@@ -152,7 +152,7 @@ test('LanServer serves desktop assets, WASM MIME types, phone HTTPS page, WSS PI
     desktopWs.close();
 
     // 5b. USB HTTP tunnel path serves phone.html with 1080p/60fps/100% and relays 500 KB frame via ws://
-    assert.ok(info.usbPhoneUrl.startsWith(`http://localhost:${info.httpPort}/phone?`));
+    assert.ok(info.usbPhoneUrl.startsWith(`http://127.0.0.1:${info.httpPort}/phone?`));
     const usbPhonePage = await httpGet(`http://127.0.0.1:${info.httpPort}/phone?pin=${info.pin}&mode=usb`);
     assert.equal(usbPhonePage.statusCode, 200);
     const usbHtml = usbPhonePage.body.toString('utf8');

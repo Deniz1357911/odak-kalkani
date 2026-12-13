@@ -39,11 +39,13 @@ test('phone in hand triggers WARNING then ALERT after graceSec, and recovers whe
     handBoxes: [{ xMin: 0.44, yMin: 0.70, xMax: 0.56, yMax: 0.85 }]
   };
 
-  // Frame 1: rolling window has 1/4 hits -> still MONITORING
+  // Frame 1-2: rolling window has < 3 hits -> still MONITORING
   let res = evaluator.evaluateFrame(focusedFrame(1200, phoneInHand));
   assert.equal(res.state, SESSION_STATES.MONITORING);
+  res = evaluator.evaluateFrame(focusedFrame(1300, phoneInHand));
+  assert.equal(res.state, SESSION_STATES.MONITORING);
 
-  // Frame 2: 2/4 hits -> WARNING
+  // Frame 3: 3/5 hits -> WARNING
   res = evaluator.evaluateFrame(focusedFrame(1400, phoneInHand));
   assert.equal(res.state, SESSION_STATES.WARNING);
   assert.equal(res.category, 'phone');
@@ -90,7 +92,8 @@ test('phone untouched far from hand on desk is ignored in interaction mode, trig
   strictEval.start(1000);
   strictEval.evaluateFrame(focusedFrame(1200, deskPhone));
   strictEval.evaluateFrame(focusedFrame(1400, deskPhone));
-  const res = strictEval.evaluateFrame(focusedFrame(2500, deskPhone));
+  strictEval.evaluateFrame(focusedFrame(1600, deskPhone));
+  const res = strictEval.evaluateFrame(focusedFrame(2700, deskPhone));
   assert.equal(res.state, SESSION_STATES.ALERT);
   assert.equal(res.category, 'phone');
 });
@@ -366,6 +369,7 @@ test('rapid recovery clears internal rolling buffers cleanly without re-triggeri
   };
 
   ev.evaluateFrame(focusedFrame(1100, phoneHit));
+  ev.evaluateFrame(focusedFrame(1200, phoneHit));
   ev.evaluateFrame(focusedFrame(1300, phoneHit));
   let res = ev.evaluateFrame(focusedFrame(2400, phoneHit));
   assert.equal(res.state, SESSION_STATES.ALERT);
@@ -380,4 +384,110 @@ test('rapid recovery clears internal rolling buffers cleanly without re-triggeri
   // A single noisy phone frame right after recovery must NOT re-trigger
   res = ev.evaluateFrame(focusedFrame(3700, phoneHit));
   assert.equal(res.state, SESSION_STATES.MONITORING);
+});
+
+test('bed and couch background items are ignored and never trigger alerts', () => {
+  const { FocusSessionEvaluator, SESSION_STATES, IGNORED_BACKGROUND_LABELS } = logic;
+  assert.equal(IGNORED_BACKGROUND_LABELS.has('bed'), true);
+  assert.equal(IGNORED_BACKGROUND_LABELS.has('couch'), true);
+
+  const ev = new FocusSessionEvaluator({ phoneMode: 'strict', graceSec: 0.5 });
+  ev.start(1000);
+  const roomClutter = {
+    objects: [
+      { label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } },
+      { label: 'bed', score: 0.92, box: { xMin: 0.0, yMin: 0.4, xMax: 0.9, yMax: 0.95 } },
+      { label: 'couch', score: 0.85, box: { xMin: 0.0, yMin: 0.5, xMax: 0.6, yMax: 0.9 } }
+    ],
+    handBoxes: [{ xMin: 0.3, yMin: 0.6, xMax: 0.4, yMax: 0.7 }]
+  };
+  for (let t = 1100; t <= 3000; t += 200) {
+    const res = ev.evaluateFrame(focusedFrame(t, roomClutter));
+    assert.equal(res.state, SESSION_STATES.MONITORING);
+  }
+});
+
+test('low-confidence or book-overlapping fake cell phone detections do not trigger false phone alert', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ graceSec: 0.5 });
+  ev.start(1000);
+
+  const fakePhoneFrames = {
+    objects: [
+      { label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } },
+      { label: 'book', score: 0.8, box: { xMin: 0.35, yMin: 0.55, xMax: 0.65, yMax: 0.85 } },
+      // Overlapping >50% with book -> false phone detection
+      { label: 'cell phone', score: 0.75, box: { xMin: 0.40, yMin: 0.60, xMax: 0.52, yMax: 0.78 } },
+      // Separate low-confidence (<0.50) phone noise
+      { label: 'cell phone', score: 0.40, box: { xMin: 0.10, yMin: 0.60, xMax: 0.18, yMax: 0.72 } }
+    ],
+    handBoxes: [{ xMin: 0.38, yMin: 0.58, xMax: 0.54, yMax: 0.80 }]
+  };
+
+  for (let t = 1100; t <= 3000; t += 200) {
+    const res = ev.evaluateFrame(focusedFrame(t, fakePhoneFrames));
+    assert.equal(res.state, SESSION_STATES.MONITORING);
+  }
+});
+
+test('nail biting emits gentleNudge without red ALERT, ignores cup sipping, and respects toggles', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ nailBiteGraceSec: 1.8 });
+  ev.start(1000);
+
+  const bitingFrame = {
+    mouthBox: { xMin: 0.46, yMin: 0.36, xMax: 0.54, yMax: 0.41 },
+    fingertips: [{ x: 0.50, y: 0.39 }]
+  };
+
+  let res = ev.evaluateFrame(focusedFrame(1200, bitingFrame));
+  assert.equal(res.gentleNudge.active, false);
+
+  res = ev.evaluateFrame(focusedFrame(3100, bitingFrame));
+  assert.equal(res.state, SESSION_STATES.MONITORING);
+  assert.equal(res.activeAlert, false);
+  assert.equal(res.gentleNudge.active, true);
+  assert.equal(res.gentleNudge.type, 'nail_biting');
+
+  // Cup near mouth (drinking water) must NOT trigger nail biting
+  const drinkingFrame = {
+    mouthBox: { xMin: 0.46, yMin: 0.36, xMax: 0.54, yMax: 0.41 },
+    fingertips: [{ x: 0.50, y: 0.39 }],
+    objects: [
+      { label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } },
+      { label: 'cup', score: 0.8, box: { xMin: 0.44, yMin: 0.34, xMax: 0.56, yMax: 0.48 } }
+    ]
+  };
+  res = ev.evaluateFrame(focusedFrame(3500, drinkingFrame));
+  assert.equal(res.gentleNudge.active, false);
+
+  // Disabled toggle suppresses nail biting nudge
+  ev.updateSettings({ nailBitingEnabled: false });
+  res = ev.evaluateFrame(focusedFrame(6000, bitingFrame));
+  assert.equal(res.gentleNudge.active, false);
+});
+
+test('slouching or leaning too close emits bad_posture gentleNudge and respects toggle', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ postureGraceSec: 4.0 });
+  ev.start(1000);
+
+  // Baseline initialized from first face frame
+  let res = ev.evaluateFrame(
+    focusedFrame(1100, { faceMetrics: { centerY: 0.35, eyeDist: 0.10 } })
+  );
+  assert.equal(res.gentleNudge.active, false);
+
+  // Slouching down (+0.11 > 0.085) for >= 4.0s
+  ev.evaluateFrame(focusedFrame(1500, { faceMetrics: { centerY: 0.46, eyeDist: 0.10 } }));
+  res = ev.evaluateFrame(focusedFrame(5600, { faceMetrics: { centerY: 0.46, eyeDist: 0.10 } }));
+  assert.equal(res.state, SESSION_STATES.MONITORING);
+  assert.equal(res.activeAlert, false);
+  assert.equal(res.gentleNudge.active, true);
+  assert.equal(res.gentleNudge.type, 'bad_posture');
+
+  // Toggle off disables gentleNudge
+  ev.updateSettings({ gentleNudgeEnabled: false });
+  res = ev.evaluateFrame(focusedFrame(6000, { faceMetrics: { centerY: 0.46, eyeDist: 0.10 } }));
+  assert.equal(res.gentleNudge.active, false);
 });
