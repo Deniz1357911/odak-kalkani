@@ -4,10 +4,10 @@ OdakKalkanı; bilgisayar kameranızdan, **USB kablo ile bağlı telefonunuzdan**
 
 ---
 
-## Öne Çıkan Özellikler (v1.1.0)
+## Öne Çıkan Özellikler (v1.2.0)
 
-- **Tek Tıkla Başlatma (`OdakKalkanı.exe`) & Otomatik Hazırlık:**
-  - Açılış ekranı yerel kamera sunucusunu, Ollama servisini ve GPU vizyon modelini (`qwen2.5vl:3b`) otomatik başlatır (yeni bir PC'de eksikse otomatik indirir) ve ardından uygulamayı açar.
+- **Tek Tıkla Başlatma (`OdakKalkanı.exe`) & Tam Otomatik Hazırlık:**
+  - Açılış ekranı yerel kamera sunucusunu başlatır; bilgisayarda **Ollama kurulu değilse otomatik olarak indirip sessizce kurar** (yönetici şifresi gerektirmez), ardından Ollama servisini ve GPU vizyon modelini (`qwen2.5vl:3b`) indirip uygulamayı açar. İstenirse açılışta **"Atla"** denerek doğrudan dahili MediaPipe AI ile devam edilebilir veya daha sonra Ayarlar'dan tek tıkla **"Ollama'yı İndir ve Kur"** butonundan kurulabilir.
 - **3 Katmanlı Yan Profil Yüz Takibi & Otomatik Kalibrasyon:**
   - Tam kare `FaceLandmarker`, yakınlaştırmalı baş tarama (`320x320`) ve dik yan profiller için `PoseLandmarker` kulak-göz-burun geometrisi birlikte çalışır. Kamera yandan bakıyorsa oturum başlatıldığında yan profil açısı otomatik kalibre edilir.
 - **Yandan / Masa Açısındaki Kitapları Algılama:**
@@ -32,13 +32,12 @@ OdakKalkanı'nı başka bir Windows bilgisayara kurmanın **iki yolu** vardır:
 
 ### Yol 1: En Kolay Yol — `Setup.exe` ile Kurulum (`npm` / Node.js GEREKMEZ)
 
-Bu yöntemde **Node.js, npm, Git, ADB veya MediaPipe modellerini tek tek kurmanız gerekmez**; hepsi kurulum dosyasının içine gömülüdür.
+Bu yöntemde **Node.js, npm, Git, ADB, Ollama veya MediaPipe modellerini tek tek elle indirip kurmanız gerekmez**; uygulama ilk açılışta eksikleri kendisi tamamlar.
 
 1. **[GitHub Releases sayfasından](https://github.com/Deniz1357911/odak-kalkani/releases/latest)** en güncel `OdakKalkani-Setup-*.exe` dosyasını indirin ve çalıştırıp kurun.
-2. *(İsteğe bağlı ama önerilen — Gelişmiş Nesne & Ekran AI için)* **Ollama for Windows**'u indirip kurun:
-   - İndirme linki: https://ollama.com/download/windows
-   - Ollama kurulduktan sonra OdakKalkanı'nı ilk açtığınızda açılış ekranı `qwen2.5vl:3b` yapay zeka modelini (~3.2 GB) **otomatik olarak indirip başlatır**.
-   - Ollama kurmazsanız da uygulama çalışır (telefon, nesne, duruş, bakış, tırnak yeme, uyuma sensörü ve oyun/sosyal medya pencere engellemesi aktif kalır); yalnızca eldeki bilinmeyen nesneleri ve ekran içeriğini yorumlayan Ollama AI devre dışı olur.
+2. OdakKalkanı'nı açın:
+   - Bilgisayarınızda Ollama yoksa açılış ekranı otomatik olarak `OllamaSetup.exe` dosyasını indirip sessizce kurar, ardından `qwen2.5vl:3b` vizyon modelini (~3.2 GB) indirir.
+   - İstemezseniz açılışta **"Atla (Hızlı Başlat)"** butonuna basarak yalnızca dahili MediaPipe AI (telefon, nesne, duruş, bakış, tırnak yeme, uyuma sensörü ve pencere engellemesi) ile doğrudan kullanabilirsiniz; sonradan Ayarlar sekmesindeki **"Ollama'yı İndir ve Kur"** butonuyla tek tıkla kurulum yapabilirsiniz.
 
 ---
 
@@ -55,7 +54,7 @@ Uygulamayı doğrudan kaynak koddan çalıştırmak veya kendiniz `.exe` derleme
      ```
 2. **Git Kurun** *(veya GitHub'da **Code → Download ZIP** ile indirin)*:
    - https://git-scm.com/download/win
-3. *(İsteğe bağlı)* **Ollama Kurun:**
+3. *(İsteğe bağlı — ilk açılışta uygulama da otomatik kurar)* **Ollama Kurun:**
    - https://ollama.com/download/windows
 4. **Projeyi İndirip Çalıştırın:**
    ```bash
@@ -67,7 +66,7 @@ Uygulamayı doğrudan kaynak koddan çalıştırmak veya kendiniz `.exe` derleme
    npm start
    ```
 
-Windows kurulum dosyası (`dist/OdakKalkani-Setup-1.1.0.exe`) ve taşınabilir `.exe` (`dist/win-unpacked/OdakKalkanı.exe`) üretmek için:
+Windows kurulum dosyası (`dist/OdakKalkani-Setup-1.2.0.exe`) ve taşınabilir `.exe` (`dist/win-unpacked/OdakKalkanı.exe`) üretmek için:
 
 ```bash
 npm run build:win

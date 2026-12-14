@@ -1,13 +1,15 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const VISION_MODEL_RE = /vl|llava|vision|gemma3|minicpm|moondream|bakllava/i;
+const OLLAMA_SETUP_URL = 'https://ollama.com/download/OllamaSetup.exe';
 
 function requestJson(endpointUrl, method = 'GET', bodyObj = null, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
@@ -52,37 +54,209 @@ function requestJson(endpointUrl, method = 'GET', bodyObj = null, timeoutMs = 40
   });
 }
 
+function downloadFileWithProgress(
+  endpointUrl,
+  destPath,
+  onProgress = () => {},
+  isCancelled = () => false,
+  redirectsLeft = 5
+) {
+  return new Promise((resolve, reject) => {
+    if (isCancelled()) {
+      return reject(new Error('İndirme iptal edildi.'));
+    }
+
+    const parsed = new URL(endpointUrl);
+    const client = parsed.protocol === 'https:' ? https : http;
+    const req = client.get(parsed, { timeout: 30000 }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (redirectsLeft <= 0) {
+          return reject(new Error('Çok fazla yönlendirme'));
+        }
+        const nextUrl = new URL(res.headers.location, endpointUrl).toString();
+        return resolve(
+          downloadFileWithProgress(nextUrl, destPath, onProgress, isCancelled, redirectsLeft - 1)
+        );
+      }
+
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`Ollama kurulum dosyası indirilemedi (HTTP ${res.statusCode})`));
+      }
+
+      const tmpPath = `${destPath}.part`;
+      const out = fs.createWriteStream(tmpPath);
+      const total = Number(res.headers['content-length'] || 0);
+      let downloaded = 0;
+      let lastReportAt = 0;
+
+      const cleanupTmp = () => {
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch (_) {}
+      };
+
+      res.on('data', (chunk) => {
+        if (isCancelled()) {
+          req.destroy(new Error('İndirme iptal edildi.'));
+          out.destroy();
+          cleanupTmp();
+          return;
+        }
+        downloaded += chunk.length;
+        const now = Date.now();
+        if (now - lastReportAt >= 250 || (total > 0 && downloaded >= total)) {
+          lastReportAt = now;
+          const percent = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : null;
+          const downloadedMb = Number((downloaded / (1024 * 1024)).toFixed(1));
+          const totalMb = total > 0 ? Number((total / (1024 * 1024)).toFixed(1)) : null;
+          onProgress({
+            phase: 'downloading',
+            percent,
+            downloadedMb,
+            totalMb,
+            message:
+              percent != null
+                ? `Ollama indiriliyor: %${percent} (${downloadedMb}/${totalMb} MB)`
+                : `Ollama indiriliyor: ${downloadedMb} MB`
+          });
+        }
+      });
+
+      res.pipe(out);
+
+      out.on('finish', () => {
+        out.close((closeErr) => {
+          if (closeErr) {
+            cleanupTmp();
+            return reject(closeErr);
+          }
+          if (total > 0 && downloaded < total) {
+            cleanupTmp();
+            return reject(new Error(`İndirme tamamlanamadı (${downloaded}/${total})`));
+          }
+          try {
+            if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+            fs.renameSync(tmpPath, destPath);
+            resolve(downloaded);
+          } catch (renameErr) {
+            cleanupTmp();
+            reject(renameErr);
+          }
+        });
+      });
+
+      out.on('error', (err) => {
+        cleanupTmp();
+        reject(err);
+      });
+    });
+
+    req.on('timeout', () => req.destroy(new Error('Ollama indirme zaman aşımı')));
+    req.on('error', reject);
+  });
+}
+
+function runProcessWait(exePath, args, timeoutMs = 300000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    let child = null;
+
+    const finish = (err, code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(code);
+    };
+
+    try {
+      child = spawn(exePath, args, {
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+    } catch (err) {
+      return finish(err);
+    }
+
+    timer = setTimeout(() => {
+      try { child.kill(); } catch (_) {}
+      finish(new Error('Kurulum zaman aşımına uğradı.'));
+    }, timeoutMs);
+
+    child.on('error', (err) => finish(err));
+    child.on('exit', (code) => {
+      if (code === 0) finish(null, 0);
+      else finish(new Error(`Kurulum çıkış kodu: ${code}`));
+    });
+  });
+}
+
 class OllamaManager {
   constructor() {
-    this.defaultExe = path.join(
-      process.env.LOCALAPPDATA || 'C:\\Users\\Dtiry\\AppData\\Local',
-      'Programs',
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    this.defaultExe = path.join(localAppData, 'Programs', 'Ollama', 'ollama.exe');
+    this.programFilesExe = path.join(
+      process.env.ProgramFiles || 'C:\\Program Files',
       'Ollama',
       'ollama.exe'
     );
+    this._installPromise = null;
+  }
+
+  findExecutable() {
+    if (fs.existsSync(this.defaultExe)) return this.defaultExe;
+    if (fs.existsSync(this.programFilesExe)) return this.programFilesExe;
+
+    try {
+      const res = spawnSync('where.exe', ['ollama'], {
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 2500
+      });
+      if (res.status === 0 && res.stdout) {
+        const lines = res.stdout
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const candidate of lines) {
+          if (candidate.toLowerCase().endsWith('.exe') && fs.existsSync(candidate)) {
+            return candidate;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
+  isInstalled() {
+    return Boolean(this.findExecutable());
   }
 
   _resolveExe() {
-    if (fs.existsSync(this.defaultExe)) {
-      return this.defaultExe;
-    }
-    return 'ollama';
+    return this.findExecutable();
   }
 
   async checkStatus(baseUrl = 'http://127.0.0.1:11434') {
     const cleanBase = String(baseUrl || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const installed = this.isInstalled();
     try {
       const data = await requestJson(`${cleanBase}/api/tags`, 'GET', null, 3000);
       const models = Array.isArray(data.models) ? data.models.map((m) => m.name) : [];
       const visionModels = models.filter((name) => VISION_MODEL_RE.test(name));
       return {
         running: true,
+        installed: true,
         models,
         visionModels
       };
     } catch (err) {
       return {
         running: false,
+        installed,
         models: [],
         visionModels: [],
         error: err.message
@@ -94,16 +268,32 @@ class OllamaManager {
     const current = await this.checkStatus(baseUrl);
     if (current.running) return current;
 
+    const exePath = this.findExecutable();
+    if (!exePath) {
+      return {
+        running: false,
+        installed: false,
+        models: [],
+        visionModels: [],
+        error: 'Ollama bu bilgisayarda kurulu değil.'
+      };
+    }
+
+    let spawnError = null;
     try {
-      const child = spawn(this._resolveExe(), ['serve'], {
+      const child = spawn(exePath, ['serve'], {
         detached: true,
         stdio: 'ignore',
         windowsHide: true
+      });
+      child.on('error', (err) => {
+        spawnError = err;
       });
       child.unref();
     } catch (err) {
       return {
         running: false,
+        installed: this.isInstalled(),
         models: [],
         visionModels: [],
         error: `Ollama başlatılamadı: ${err.message}`
@@ -113,16 +303,130 @@ class OllamaManager {
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 500));
+      if (spawnError) {
+        return {
+          running: false,
+          installed: this.isInstalled(),
+          models: [],
+          visionModels: [],
+          error: `Ollama başlatılamadı: ${spawnError.message}`
+        };
+      }
       const status = await this.checkStatus(baseUrl);
       if (status.running) return status;
     }
 
     return {
       running: false,
+      installed: this.isInstalled(),
       models: [],
       visionModels: [],
       error: 'Ollama servisi zamanında yanıt vermedi.'
     };
+  }
+
+  async installOllama(onProgress = () => {}, isCancelled = () => false) {
+    const existingExe = this.findExecutable();
+    if (existingExe) {
+      return { ok: true, alreadyInstalled: true, exePath: existingExe };
+    }
+    if (isCancelled()) {
+      return { ok: false, cancelled: true, error: 'İptal edildi.' };
+    }
+    if (this._installPromise) {
+      return this._installPromise;
+    }
+
+    this._installPromise = (async () => {
+      const installerPath = path.join(os.tmpdir(), 'OdakKalkani-OllamaSetup.exe');
+      let lastError = 'Ollama kurulamadı.';
+
+      // Primary method: Official silent user-space OllamaSetup.exe
+      try {
+        onProgress({
+          phase: 'downloading',
+          percent: 0,
+          message: 'Ollama kurulum dosyası indiriliyor...'
+        });
+        await downloadFileWithProgress(OLLAMA_SETUP_URL, installerPath, onProgress, isCancelled);
+        if (isCancelled()) {
+          return { ok: false, cancelled: true, error: 'İptal edildi.' };
+        }
+        onProgress({
+          phase: 'installing',
+          percent: null,
+          message: 'Ollama sessizce kuruluyor...'
+        });
+        await runProcessWait(
+          installerPath,
+          ['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES'],
+          300000
+        );
+
+        const deadline = Date.now() + 10000;
+        while (Date.now() < deadline) {
+          const found = this.findExecutable();
+          if (found) {
+            return { ok: true, method: 'installer', exePath: found };
+          }
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        lastError = 'Kurulum tamamlandı ancak ollama.exe bulunamadı.';
+      } catch (err) {
+        if (isCancelled()) {
+          return { ok: false, cancelled: true, error: 'İptal edildi.' };
+        }
+        lastError = err.message;
+      } finally {
+        try {
+          if (fs.existsSync(installerPath)) fs.unlinkSync(installerPath);
+        } catch (_) {}
+      }
+
+      // Fallback method: winget silent install
+      if (!isCancelled()) {
+        try {
+          const wingetCheck = spawnSync('where.exe', ['winget'], {
+            windowsHide: true,
+            timeout: 2500
+          });
+          if (wingetCheck.status === 0) {
+            onProgress({
+              phase: 'installing',
+              percent: null,
+              message: 'Ollama winget ile kuruluyor...'
+            });
+            await runProcessWait(
+              'winget',
+              [
+                'install',
+                '-e',
+                '--id',
+                'Ollama.Ollama',
+                '--accept-package-agreements',
+                '--accept-source-agreements',
+                '--silent'
+              ],
+              300000
+            );
+            const found = this.findExecutable();
+            if (found) {
+              return { ok: true, method: 'winget', exePath: found };
+            }
+          }
+        } catch (wingetErr) {
+          lastError = `${lastError} (winget: ${wingetErr.message})`;
+        }
+      }
+
+      return { ok: false, error: lastError };
+    })();
+
+    try {
+      return await this._installPromise;
+    } finally {
+      this._installPromise = null;
+    }
   }
 
   pullModel(baseUrl = 'http://127.0.0.1:11434', model = 'qwen2.5vl:3b', onProgress = () => {}) {

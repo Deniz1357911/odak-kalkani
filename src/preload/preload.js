@@ -27,7 +27,13 @@ contextBridge.exposeInMainWorld('odakApi', {
 
   getOllamaStatus: (baseUrl) => ipcRenderer.invoke('ollama:status', baseUrl),
   startOllama: (baseUrl) => ipcRenderer.invoke('ollama:start', baseUrl),
+  installOllama: (payload) => ipcRenderer.invoke('ollama:install', payload),
   analyzeWithOllama: (payload) => ipcRenderer.invoke('ollama:analyze', payload),
+  onOllamaInstallProgress: (cb) => {
+    const handler = (_ev, prog) => cb(prog);
+    ipcRenderer.on('ollama:installProgress', handler);
+    return () => ipcRenderer.removeListener('ollama:installProgress', handler);
+  },
 
   auditScreen: (payload) => ipcRenderer.invoke('screen:audit', payload),
   getActiveWindow: () => ipcRenderer.invoke('screen:getActiveWindow'),

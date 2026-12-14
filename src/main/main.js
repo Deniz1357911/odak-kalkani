@@ -226,6 +226,61 @@ function registerIpcHandlers() {
 
   ipcMain.handle('ollama:status', (_ev, baseUrl) => ollamaManager.checkStatus(baseUrl));
   ipcMain.handle('ollama:start', (_ev, baseUrl) => ollamaManager.startService(baseUrl));
+  ipcMain.handle('ollama:install', async (_ev, payload = {}) => {
+    const baseUrl = payload?.baseUrl || 'http://127.0.0.1:11434';
+    const targetModel = payload?.model || 'qwen2.5vl:3b';
+    const sendProg = (prog) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('ollama:installProgress', prog);
+      }
+    };
+
+    const installRes = await ollamaManager.installOllama(sendProg);
+    if (!installRes.ok) return installRes;
+
+    sendProg({ phase: 'starting', percent: null, message: 'Ollama servisi başlatılıyor...' });
+    const status = await ollamaManager.startService(baseUrl);
+    if (!status.running) {
+      return {
+        ok: false,
+        error: status.error || 'Ollama kuruldu ancak başlatılamadı.'
+      };
+    }
+
+    const hasModel = status.models.some(
+      (m) => m === targetModel || m.startsWith(`${targetModel}:`)
+    );
+    if (!hasModel) {
+      sendProg({
+        phase: 'model',
+        percent: 0,
+        message: `Vizyon modeli (${targetModel}) indiriliyor...`
+      });
+      try {
+        await ollamaManager.pullModel(baseUrl, targetModel, (prog) => {
+          sendProg({
+            phase: 'model',
+            percent: prog.percent,
+            message:
+              prog.percent != null
+                ? `Model indiriliyor (${targetModel}): %${prog.percent}`
+                : `Model indiriliyor: ${prog.status}`
+          });
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          error: `Ollama kuruldu ama model indirilemedi: ${err.message}`
+        };
+      }
+    }
+
+    ollamaManager.warmUp(baseUrl, targetModel).catch(() => {});
+    return {
+      ok: true,
+      status: await ollamaManager.checkStatus(baseUrl)
+    };
+  });
   ipcMain.handle('ollama:analyze', (_ev, payload) => ollamaManager.analyzeFrame(payload));
 
   ipcMain.handle('screen:audit', (_ev, payload) => screenAuditor.auditScreen(payload));
@@ -387,8 +442,66 @@ async function bootstrapServices(settings) {
   });
 
   if (!IS_SMOKE_TEST && settings.ollamaEnabled !== false) {
-    const ollamaStatus = await ollamaManager.startService(settings.ollamaUrl);
-    if (ollamaStatus.running) {
+    let ollamaStatus = await ollamaManager.checkStatus(settings.ollamaUrl);
+
+    if (!ollamaStatus.running && !ollamaStatus.installed && !skipRequested) {
+      sendSplashStatus({
+        percent: 22,
+        message: 'Ollama bulunamadı — otomatik indiriliyor...',
+        steps: { server: 'done', ollama: 'active', model: '', ui: '' },
+        allowSkip: true
+      });
+      const installRes = await Promise.race([
+        ollamaManager.installOllama(
+          (prog) => {
+            if (skipRequested) return;
+            if (prog.phase === 'downloading') {
+              const pct = prog.percent != null ? 22 + Math.round(prog.percent * 0.16) : 26;
+              sendSplashStatus({
+                percent: pct,
+                message: prog.message || 'Ollama indiriliyor...',
+                steps: { server: 'done', ollama: 'active', model: '', ui: '' },
+                allowSkip: true
+              });
+            } else if (prog.phase === 'installing') {
+              sendSplashStatus({
+                percent: 40,
+                message: prog.message || 'Ollama sessizce kuruluyor...',
+                steps: { server: 'done', ollama: 'active', model: '', ui: '' },
+                allowSkip: true
+              });
+            }
+          },
+          () => skipRequested
+        ),
+        skipPromise.then(() => ({ ok: false, cancelled: true }))
+      ]);
+
+      if (installRes && !installRes.ok && !skipRequested) {
+        sendSplashStatus({
+          percent: 72,
+          message: 'Ollama kurulamadı; dahili MediaPipe AI ile devam ediliyor...',
+          steps: { server: 'done', ollama: 'warn', model: 'warn', ui: '' },
+          allowSkip: false
+        });
+      }
+    }
+
+    if (!skipRequested && (ollamaStatus.running || ollamaManager.isInstalled())) {
+      sendSplashStatus({
+        percent: 40,
+        message: 'Ollama servisi başlatılıyor...',
+        steps: { server: 'done', ollama: 'active', model: '', ui: '' },
+        allowSkip: true
+      });
+      ollamaStatus =
+        (await Promise.race([
+          ollamaManager.startService(settings.ollamaUrl),
+          skipPromise.then(() => ({ running: false }))
+        ])) || ollamaStatus;
+    }
+
+    if (ollamaStatus.running && !skipRequested) {
       const targetModel = settings.ollamaModel || 'qwen2.5vl:3b';
       const hasModel = ollamaStatus.models.some(
         (m) => m === targetModel || m.startsWith(`${targetModel}:`)
@@ -396,7 +509,7 @@ async function bootstrapServices(settings) {
 
       if (!hasModel && !skipRequested) {
         sendSplashStatus({
-          percent: 42,
+          percent: 45,
           message: `Vizyon modeli (${targetModel}) indiriliyor...`,
           steps: { server: 'done', ollama: 'done', model: 'active', ui: '' },
           allowSkip: true
@@ -405,7 +518,7 @@ async function bootstrapServices(settings) {
           await Promise.race([
             ollamaManager.pullModel(settings.ollamaUrl, targetModel, (prog) => {
               if (skipRequested) return;
-              const pct = prog.percent != null ? 42 + Math.round(prog.percent * 0.43) : 50;
+              const pct = prog.percent != null ? 45 + Math.round(prog.percent * 0.40) : 55;
               sendSplashStatus({
                 percent: pct,
                 message: `Model indiriliyor (${targetModel}): ${prog.percent != null ? `%${prog.percent}` : prog.status}`,
@@ -435,10 +548,10 @@ async function bootstrapServices(settings) {
         // Warm up model asynchronously in background so UI appears fast
         ollamaManager.warmUp(settings.ollamaUrl, targetModel).catch(() => {});
       }
-    } else {
+    } else if (!ollamaStatus.running) {
       sendSplashStatus({
         percent: 78,
-        message: 'Ollama bulunamadı; dahili MediaPipe AI ile devam ediliyor...',
+        message: 'Ollama hazır değil; dahili MediaPipe AI ile devam ediliyor...',
         steps: { server: 'done', ollama: 'warn', model: 'warn', ui: '' },
         allowSkip: false
       });

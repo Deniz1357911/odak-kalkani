@@ -117,6 +117,7 @@ const testAlarmBtn = document.getElementById('testAlarmBtn');
 const ollamaDot = document.getElementById('ollamaDot');
 const ollamaStatusText = document.getElementById('ollamaStatusText');
 const ollamaEnabledToggle = document.getElementById('ollamaEnabledToggle');
+const installOllamaBtn = document.getElementById('installOllamaBtn');
 const startOllamaBtn = document.getElementById('startOllamaBtn');
 const refreshOllamaBtn = document.getElementById('refreshOllamaBtn');
 const testOllamaBtn = document.getElementById('testOllamaBtn');
@@ -183,6 +184,7 @@ let screenAuditInFlight = false;
 let activeScreenAlert = null;
 let activeScreenAlertAt = 0;
 let activeScreenWindowKey = '';
+let ollamaRunning = false;
 
 function isPhoneStreamSource() {
   return settings.cameraSource === 'phone' || settings.cameraSource === 'usb-phone';
@@ -426,9 +428,12 @@ async function refreshOllamaStatus() {
   try {
     const status = await api.getOllamaStatus(settings.ollamaUrl);
     ollamaModelSelect.innerHTML = '';
+    ollamaRunning = Boolean(status.running);
 
     if (status.running) {
       ollamaDot.className = 'badge-dot connected';
+      installOllamaBtn.classList.add('hidden');
+      startOllamaBtn.classList.remove('hidden');
       const list = status.visionModels?.length ? status.visionModels : status.models || [];
       ollamaStatusText.textContent =
         list.length > 0
@@ -450,13 +455,22 @@ async function refreshOllamaStatus() {
       }
     } else {
       ollamaDot.className = 'badge-dot';
-      ollamaStatusText.textContent = 'Ollama Kapalı (Başlat butonuna bas)';
+      if (status.installed === false) {
+        installOllamaBtn.classList.remove('hidden');
+        startOllamaBtn.classList.add('hidden');
+        ollamaStatusText.textContent = 'Ollama kurulu değil (Tek tıkla kurabilirsin)';
+      } else {
+        installOllamaBtn.classList.add('hidden');
+        startOllamaBtn.classList.remove('hidden');
+        ollamaStatusText.textContent = 'Ollama Kapalı (Başlat butonuna bas)';
+      }
       const opt = document.createElement('option');
       opt.value = settings.ollamaModel || 'qwen2.5vl:3b';
       opt.textContent = settings.ollamaModel || 'qwen2.5vl:3b';
       ollamaModelSelect.appendChild(opt);
     }
   } catch (err) {
+    ollamaRunning = false;
     ollamaDot.className = 'badge-dot';
     ollamaStatusText.textContent = `Ollama kontrol hatası: ${err.message}`;
   }
@@ -957,7 +971,7 @@ function runScheduledAiChecks(src) {
     runScreenAudit(false, false);
   }
 
-  if (!settings.ollamaEnabled || ollamaInFlight) return;
+  if (!settings.ollamaEnabled || !ollamaRunning || ollamaInFlight) return;
 
   const hasHands = Boolean(lastFrameResult?.handBoxes && lastFrameResult.handBoxes.length > 0);
   const camBaseMs = Math.max(3, Number(settings.ollamaIntervalSec || 4)) * 1000;
@@ -1143,6 +1157,9 @@ function bindEvents() {
     lastScreenVisionAt = 0;
     evaluator.updateSettings(settings);
     evaluator.start(Date.now());
+    if (settings.ollamaEnabled && !ollamaRunning) {
+      refreshOllamaStatus().catch(() => {});
+    }
     if (
       !evaluator.hasCalibration &&
       lastFrameResult?.facePresent &&
@@ -1493,9 +1510,34 @@ function bindEvents() {
     savePartialSettings({ ollamaIntervalSec: Number(ollamaIntervalRange.value) })
   );
 
+  installOllamaBtn.addEventListener('click', async () => {
+    installOllamaBtn.disabled = true;
+    ollamaStatusText.textContent = 'Ollama indiriliyor...';
+    ollamaLastResult.textContent = 'Ollama otomatik indirme ve kurulum başlatıldı...';
+    try {
+      const res = await api.installOllama({
+        baseUrl: settings.ollamaUrl,
+        model: settings.ollamaModel
+      });
+      if (res && res.ok) {
+        ollamaLastResult.textContent = 'Ollama ve vizyon modeli başarıyla kuruldu ve hazır!';
+      } else {
+        ollamaLastResult.textContent = `Ollama kurulamadı: ${res?.error || 'Bilinmeyen hata'}`;
+      }
+    } catch (err) {
+      ollamaLastResult.textContent = `Ollama kurulum hatası: ${err.message}`;
+    } finally {
+      installOllamaBtn.disabled = false;
+      await refreshOllamaStatus();
+    }
+  });
+
   startOllamaBtn.addEventListener('click', async () => {
     ollamaStatusText.textContent = 'Ollama başlatılıyor...';
-    await api.startOllama(settings.ollamaUrl);
+    const res = await api.startOllama(settings.ollamaUrl);
+    if (!res?.running && res?.error) {
+      ollamaLastResult.textContent = res.error;
+    }
     await refreshOllamaStatus();
   });
 
@@ -1540,6 +1582,12 @@ function bindEvents() {
   });
 
   // Main process events
+  api.onOllamaInstallProgress((prog) => {
+    if (prog?.message) {
+      ollamaStatusText.textContent = prog.message;
+    }
+  });
+
   api.onPhoneStatus((status) => {
     updatePhoneStatusUi(status);
   });
