@@ -35,10 +35,11 @@ jobs:
       - name: Download Android ADB platform-tools
         run: npm run download-adb
 
-      - name: Setup Android SDK & Build Companion APK
-        run: |
-          npm run download-android-sdk
-          npm run build:apk
+      - name: Setup Android SDK
+        run: npm run download-android-sdk
+
+      - name: Build Companion APK
+        run: npm run build:apk
 
       - name: Run unit tests
         run: npm test
@@ -47,7 +48,9 @@ jobs:
         run: npx electron-builder --win --publish never
 
       - name: Copy APK to release artifacts
-        run: Copy-Item assets\apk\OdakKalkani-Kamera.apk dist\OdakKalkani-Kamera.apk -Force
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item assets\apk\OdakKalkani-Kamera.apk dist\OdakKalkani-Kamera.apk -Force
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

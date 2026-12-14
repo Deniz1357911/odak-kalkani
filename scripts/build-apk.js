@@ -15,7 +15,9 @@ const OUT_APK_DIR = path.join(PROJECT_ROOT, 'assets', 'apk');
 const OUT_APK_PATH = path.join(OUT_APK_DIR, 'OdakKalkani-Kamera.apk');
 
 function findJava17Home() {
+  const exeExt = process.platform === 'win32' ? '.exe' : '';
   const candidates = [
+    process.env.JAVA_HOME_17_X64,
     process.env.JAVA_HOME,
     'C:\\Program Files\\Java\\jdk-17',
     'C:\\Program Files\\Eclipse Adoptium\\jdk-17',
@@ -23,7 +25,7 @@ function findJava17Home() {
   ].filter(Boolean);
 
   for (const dir of candidates) {
-    const javac = path.join(dir, 'bin', process.platform === 'win32' ? 'javac.exe' : 'javac');
+    const javac = path.join(dir, 'bin', `javac${exeExt}`);
     if (!fs.existsSync(javac)) continue;
     try {
       const res = spawnSync(javac, ['-version'], { encoding: 'utf8' });
@@ -42,17 +44,59 @@ function findJava17Home() {
       for (const entry of fs.readdirSync(base)) {
         if (!/17/.test(entry)) continue;
         const full = path.join(base, entry);
-        if (fs.existsSync(path.join(full, 'bin', 'javac.exe'))) {
+        if (fs.existsSync(path.join(full, 'bin', `javac${exeExt}`))) {
           return full;
         }
       }
     } catch (_) {}
   }
 
-  if (process.env.JAVA_HOME && fs.existsSync(path.join(process.env.JAVA_HOME, 'bin', 'javac'))) {
+  if (
+    process.env.JAVA_HOME &&
+    fs.existsSync(path.join(process.env.JAVA_HOME, 'bin', `javac${exeExt}`))
+  ) {
     return process.env.JAVA_HOME;
   }
   return null;
+}
+
+function listValidPlatformDirs(sdkDir) {
+  const platDir = path.join(sdkDir, 'platforms');
+  if (!fs.existsSync(platDir)) return [];
+  return fs
+    .readdirSync(platDir, { withFileTypes: true })
+    .filter((d) => {
+      if (!d.isDirectory()) return false;
+      const m = /^android-(\d+)$/.exec(d.name);
+      if (!m || Number(m[1]) < 34) return false;
+      return fs.existsSync(path.join(platDir, d.name, 'android.jar'));
+    })
+    .map((d) => d.name)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+}
+
+function listValidBuildToolsDirs(sdkDir) {
+  const btDir = path.join(sdkDir, 'build-tools');
+  const exeExt = process.platform === 'win32' ? '.exe' : '';
+  const batExt = process.platform === 'win32' ? '.bat' : '';
+  if (!fs.existsSync(btDir)) return [];
+  return fs
+    .readdirSync(btDir, { withFileTypes: true })
+    .filter((d) => {
+      if (!d.isDirectory()) return false;
+      const full = path.join(btDir, d.name);
+      const hasAapt2 = fs.existsSync(path.join(full, `aapt2${exeExt}`));
+      const hasZipalign = fs.existsSync(path.join(full, `zipalign${exeExt}`));
+      const hasD8 =
+        fs.existsSync(path.join(full, 'lib', 'd8.jar')) ||
+        fs.existsSync(path.join(full, `d8${batExt}`));
+      const hasSigner =
+        fs.existsSync(path.join(full, 'lib', 'apksigner.jar')) ||
+        fs.existsSync(path.join(full, `apksigner${batExt}`));
+      return hasAapt2 && hasZipalign && hasD8 && hasSigner;
+    })
+    .map((d) => d.name)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
 }
 
 function resolveSdkDir() {
@@ -61,14 +105,12 @@ function resolveSdkDir() {
     process.env.ANDROID_SDK_ROOT,
     path.join(PROJECT_ROOT, 'tools', 'android-sdk'),
     'C:\\Android\\android-sdk',
+    'C:\\Program Files (x86)\\Android\\android-sdk',
     process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk') : null
   ].filter(Boolean);
 
   for (const dir of candidates) {
-    if (
-      fs.existsSync(path.join(dir, 'platforms')) &&
-      fs.existsSync(path.join(dir, 'build-tools'))
-    ) {
+    if (listValidPlatformDirs(dir).length > 0 && listValidBuildToolsDirs(dir).length > 0) {
       return dir;
     }
   }
@@ -77,21 +119,14 @@ function resolveSdkDir() {
   );
 }
 
-function pickHighestVersionDir(parentDir, preferredOrder = []) {
-  const entries = fs
-    .readdirSync(parentDir, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name);
-
+function pickPreferredDir(parentDir, validNames, preferredOrder = []) {
   for (const pref of preferredOrder) {
-    if (entries.includes(pref)) return path.join(parentDir, pref);
+    if (validNames.includes(pref)) return path.join(parentDir, pref);
   }
-
-  entries.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-  if (entries.length === 0) {
-    throw new Error(`No entries found in ${parentDir}`);
+  if (validNames.length === 0) {
+    throw new Error(`No valid entries found in ${parentDir}`);
   }
-  return path.join(parentDir, entries[0]);
+  return path.join(parentDir, validNames[0]);
 }
 
 function collectFiles(dir, ext, out = []) {
@@ -119,11 +154,13 @@ function runTool(cmd, args, opts = {}) {
 function buildApk() {
   const javaHome = findJava17Home();
   const sdkDir = resolveSdkDir();
-  const platformDir = pickHighestVersionDir(path.join(sdkDir, 'platforms'), [
+  const validPlatforms = listValidPlatformDirs(sdkDir);
+  const validBuildTools = listValidBuildToolsDirs(sdkDir);
+  const platformDir = pickPreferredDir(path.join(sdkDir, 'platforms'), validPlatforms, [
     'android-35',
     'android-34'
   ]);
-  const buildToolsDir = pickHighestVersionDir(path.join(sdkDir, 'build-tools'), [
+  const buildToolsDir = pickPreferredDir(path.join(sdkDir, 'build-tools'), validBuildTools, [
     '35.0.0',
     '34.0.0'
   ]);
@@ -138,12 +175,15 @@ function buildApk() {
 
   const aapt2 = path.join(buildToolsDir, `aapt2${exeExt}`);
   const zipalign = path.join(buildToolsDir, `zipalign${exeExt}`);
-  const d8 = path.join(buildToolsDir, `d8${batExt}`);
-  const apksigner = path.join(buildToolsDir, `apksigner${batExt}`);
+  const d8Jar = path.join(buildToolsDir, 'lib', 'd8.jar');
+  const d8Bat = path.join(buildToolsDir, `d8${batExt}`);
+  const apksignerJar = path.join(buildToolsDir, 'lib', 'apksigner.jar');
+  const apksignerBat = path.join(buildToolsDir, `apksigner${batExt}`);
 
   const jdkBin = (name) =>
     javaHome ? path.join(javaHome, 'bin', `${name}${exeExt}`) : `${name}${exeExt}`;
 
+  const javaExe = jdkBin('java');
   const javac = jdkBin('javac');
   const jarTool = jdkBin('jar');
   const keytool = jdkBin('keytool');
@@ -206,7 +246,15 @@ function buildApk() {
 
   console.log('[4/7] Converting bytecode to DEX (d8)...');
   const classFiles = collectFiles(classesDir, '.class');
-  runTool(d8, ['--min-api', '26', '--lib', androidJar, '--output', dexDir, ...classFiles], { env });
+  if (fs.existsSync(d8Jar)) {
+    runTool(
+      javaExe,
+      ['-Xmx1024M', '-Xss1m', '-cp', d8Jar, 'com.android.tools.r8.D8', '--min-api', '26', '--lib', androidJar, '--output', dexDir, ...classFiles],
+      { env }
+    );
+  } else {
+    runTool(d8Bat, ['--min-api', '26', '--lib', androidJar, '--output', dexDir, ...classFiles], { env });
+  }
 
   console.log('[5/7] Packaging classes.dex into APK...');
   const dexFiles = fs.readdirSync(dexDir).filter((f) => f.endsWith('.dex'));
@@ -246,25 +294,27 @@ function buildApk() {
   }
 
   console.log('[7/7] Signing & verifying APK...');
-  runTool(
-    apksigner,
-    [
-      'sign',
-      '--ks',
-      KEYSTORE_PATH,
-      '--ks-key-alias',
-      'odakkalkani',
-      '--ks-pass',
-      'pass:odakkalkani',
-      '--key-pass',
-      'pass:odakkalkani',
-      '--out',
-      OUT_APK_PATH,
-      alignedApk
-    ],
-    { env }
-  );
-  runTool(apksigner, ['verify', OUT_APK_PATH], { env });
+  const signArgs = [
+    'sign',
+    '--ks',
+    KEYSTORE_PATH,
+    '--ks-key-alias',
+    'odakkalkani',
+    '--ks-pass',
+    'pass:odakkalkani',
+    '--key-pass',
+    'pass:odakkalkani',
+    '--out',
+    OUT_APK_PATH,
+    alignedApk
+  ];
+  if (fs.existsSync(apksignerJar)) {
+    runTool(javaExe, ['-Xmx1024M', '-Xss1m', '-jar', apksignerJar, ...signArgs], { env });
+    runTool(javaExe, ['-Xmx1024M', '-Xss1m', '-jar', apksignerJar, 'verify', OUT_APK_PATH], { env });
+  } else {
+    runTool(apksignerBat, signArgs, { env });
+    runTool(apksignerBat, ['verify', OUT_APK_PATH], { env });
+  }
 
   const stat = fs.statSync(OUT_APK_PATH);
   console.log(`[OK] APK ready: ${OUT_APK_PATH} (${(stat.size / 1024).toFixed(1)} KB)`);

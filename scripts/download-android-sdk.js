@@ -13,6 +13,7 @@ const TARGET_BUILD_TOOLS = 'build-tools;35.0.0';
 
 function findJava17Home() {
   const candidates = [
+    process.env.JAVA_HOME_17_X64,
     process.env.JAVA_HOME,
     'C:\\Program Files\\Java\\jdk-17',
     'C:\\Program Files\\Eclipse Adoptium\\jdk-17',
@@ -67,10 +68,16 @@ function hasUsableSdk(sdkDir) {
 
   const hasBuildTools = fs.readdirSync(btDir, { withFileTypes: true }).some((d) => {
     if (!d.isDirectory()) return false;
-    return (
-      fs.existsSync(path.join(btDir, d.name, 'apksigner.bat')) ||
-      fs.existsSync(path.join(btDir, d.name, 'apksigner'))
-    );
+    const full = path.join(btDir, d.name);
+    const hasAapt2 = fs.existsSync(path.join(full, 'aapt2.exe'));
+    const hasZipalign = fs.existsSync(path.join(full, 'zipalign.exe'));
+    const hasD8 =
+      fs.existsSync(path.join(full, 'lib', 'd8.jar')) ||
+      fs.existsSync(path.join(full, 'd8.bat'));
+    const hasSigner =
+      fs.existsSync(path.join(full, 'lib', 'apksigner.jar')) ||
+      fs.existsSync(path.join(full, 'apksigner.bat'));
+    return hasAapt2 && hasZipalign && hasD8 && hasSigner;
   });
 
   return hasAndroidJar && hasBuildTools;
@@ -82,6 +89,7 @@ function findExistingSdk() {
     process.env.ANDROID_SDK_ROOT,
     DEFAULT_SDK_DIR,
     'C:\\Android\\android-sdk',
+    'C:\\Program Files (x86)\\Android\\android-sdk',
     process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk') : null
   ].filter(Boolean);
 
