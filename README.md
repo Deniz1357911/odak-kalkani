@@ -4,7 +4,7 @@ OdakKalkanı; bilgisayar kameranızdan, **USB kablo ile bağlı telefonunuzdan**
 
 ---
 
-## Öne Çıkan Özellikler (v1.2.0)
+## Öne Çıkan Özellikler (v1.3.0)
 
 - **Tek Tıkla Başlatma (`OdakKalkanı.exe`) & Tam Otomatik Hazırlık:**
   - Açılış ekranı yerel kamera sunucusunu başlatır; bilgisayarda **Ollama kurulu değilse otomatik olarak indirip sessizce kurar** (yönetici şifresi gerektirmez), ardından Ollama servisini ve GPU vizyon modelini (`qwen2.5vl:3b`) indirip uygulamayı açar. İstenirse açılışta **"Atla"** denerek doğrudan dahili MediaPipe AI ile devam edilebilir veya daha sonra Ayarlar'dan tek tıkla **"Ollama'yı İndir ve Kur"** butonundan kurulabilir.
@@ -21,8 +21,8 @@ OdakKalkanı; bilgisayar kameranızdan, **USB kablo ile bağlı telefonunuzdan**
 - **Kitap / Ekran Moduna Göre Bakış & Monitör Denetimi:**
   - *Defter / Kitap Modu:* Başınızı kitaptan kaldırıp başka yöne veya yukarı baktığınızda uyarır.
   - *Bilgisayar / Ekran* & *Hibrit Mod:* Aktif pencereyi ve ekran görüntüsünü yerel AI ile denetler. Oyunları (`Valorant`, `CS2`, `LoL` vb.), sosyal medyayı ve ders dışı eğlence videolarını yakalar; ders anlatımları, PDF, notlar ve IDE'lere izin verir.
-- **1080p · 60 FPS · %100 JPEG & USB Kablo Telefon Kamerası:**
-  - Android telefonunuzu USB kablosuyla (`ADB` dahilidir) SSL uyarısı olmadan 1080p 60 FPS %100 JPEG kalitesinde kamera olarak kullanabilirsiniz.
+- **1080p · 60 FPS Yerel WebRTC Donanım Akışı & USB Telefon Kamerası:**
+  - Telefona ek uygulama kurmadan doğrudan tarayıcı üzerinden **`iceServers: []` %100 yerel WebRTC** donanım video akışı (H.264/VP8, 60 FPS) kurar; saf USB tüneli veya ICE kurulamadığı durumda `OffscreenCanvas` tabanlı optimize JPEG akışına otomatik geçer. Masaüstü MediaPipe motoru tam kare AI algılamasını 640px ölçeğinde çalıştırıp yüksek FPS korurken, yakınlaştırılmış baş/kitap taramalarında tam 1080p çözünürlüğü korur.
 
 ---
 
@@ -66,7 +66,7 @@ Uygulamayı doğrudan kaynak koddan çalıştırmak veya kendiniz `.exe` derleme
    npm start
    ```
 
-Windows kurulum dosyası (`dist/OdakKalkani-Setup-1.2.0.exe`) ve taşınabilir `.exe` (`dist/win-unpacked/OdakKalkanı.exe`) üretmek için:
+Windows kurulum dosyası (`dist/OdakKalkani-Setup-1.3.0.exe`) ve taşınabilir `.exe` (`dist/win-unpacked/OdakKalkanı.exe`) üretmek için:
 
 ```bash
 npm run build:win

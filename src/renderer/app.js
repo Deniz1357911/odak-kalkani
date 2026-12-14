@@ -37,6 +37,7 @@ const warningMeterPct = document.getElementById('warningMeterPct');
 const warningMeterFill = document.getElementById('warningMeterFill');
 
 const webcamVideo = document.getElementById('webcamVideo');
+const phoneRtcVideo = document.getElementById('phoneRtcVideo');
 const mjpegImg = document.getElementById('mjpegImg');
 
 // Tabs
@@ -156,6 +157,11 @@ let lanInfo = null;
 let desktopWs = null;
 let webcamStream = null;
 let phoneBitmap = null;
+let phoneRtcPc = null;
+let phoneRtcActive = false;
+let pendingRtcIce = [];
+let pendingJpegBuffer = null;
+let jpegDecoding = false;
 const phoneFrameCanvas = document.createElement('canvas');
 const phoneFrameCtx = phoneFrameCanvas.getContext('2d', { alpha: false });
 const ollamaCanvas = document.createElement('canvas');
@@ -342,17 +348,22 @@ function updatePhoneStatusUi(status) {
   if (!status) return;
   if (lanInfo) lanInfo.phoneStatus = status;
   if (status.connected) {
+    const isRtc = status.transport === 'webrtc';
+    const fpsText = isRtc ? `${status.fps || 0} FPS (WebRTC)` : `${status.fps || 0} FPS`;
     phoneConnDot.className = 'badge-dot connected';
-    phoneConnText.textContent = 'Telefon bağlı — Canlı yayın aktif';
-    phoneFpsText.textContent = `${status.fps || 0} FPS`;
+    phoneConnText.textContent = isRtc
+      ? 'Telefon bağlı — WebRTC Donanım Akışı'
+      : 'Telefon bağlı — Canlı yayın aktif';
+    phoneFpsText.textContent = fpsText;
 
     usbPhoneDot.className = 'badge-dot connected';
-    usbPhoneFpsText.textContent = `${status.fps || 0} FPS`;
+    usbPhoneFpsText.textContent = fpsText;
 
     if (isPhoneStreamSource()) {
       hidePlaceholder();
     }
   } else {
+    cleanupPhoneRtc();
     phoneConnDot.className = 'badge-dot';
     phoneConnText.textContent = 'Telefon bağlantısı bekleniyor';
     phoneFpsText.textContent = '';
@@ -572,6 +583,97 @@ async function activateCameraSource() {
   }
 }
 
+function cleanupPhoneRtc() {
+  phoneRtcActive = false;
+  pendingRtcIce = [];
+  if (phoneRtcPc) {
+    try { phoneRtcPc.ontrack = null; } catch (_) {}
+    try { phoneRtcPc.onicecandidate = null; } catch (_) {}
+    try { phoneRtcPc.onconnectionstatechange = null; } catch (_) {}
+    try { phoneRtcPc.oniceconnectionstatechange = null; } catch (_) {}
+    try { phoneRtcPc.close(); } catch (_) {}
+    phoneRtcPc = null;
+  }
+  if (phoneRtcVideo) {
+    try { phoneRtcVideo.srcObject = null; } catch (_) {}
+  }
+}
+
+async function decodeLatestJpeg() {
+  if (jpegDecoding || !pendingJpegBuffer) return;
+  jpegDecoding = true;
+  try {
+    while (pendingJpegBuffer) {
+      const buf = pendingJpegBuffer;
+      pendingJpegBuffer = null;
+      try {
+        const blob = new Blob([buf], { type: 'image/jpeg' });
+        const bmp = await createImageBitmap(blob);
+        if (phoneBitmap) {
+          try { phoneBitmap.close(); } catch (_) {}
+        }
+        phoneBitmap = bmp;
+        if (phoneFrameCanvas.width !== bmp.width || phoneFrameCanvas.height !== bmp.height) {
+          phoneFrameCanvas.width = bmp.width;
+          phoneFrameCanvas.height = bmp.height;
+        }
+        phoneFrameCtx.drawImage(bmp, 0, 0);
+        if (isPhoneStreamSource()) hidePlaceholder();
+      } catch (_) {}
+    }
+  } finally {
+    jpegDecoding = false;
+  }
+}
+
+async function handlePhoneRtcOffer(sdp) {
+  if (typeof RTCPeerConnection !== 'function') return;
+  cleanupPhoneRtc();
+  const peer = new RTCPeerConnection({ iceServers: [] });
+  phoneRtcPc = peer;
+
+  peer.ontrack = (ev) => {
+    if (phoneRtcPc !== peer) return;
+    const remoteStream = ev.streams?.[0] || new MediaStream([ev.track]);
+    phoneRtcVideo.srcObject = remoteStream;
+    phoneRtcVideo.play().catch(() => {});
+    phoneRtcActive = true;
+    if (isPhoneStreamSource()) hidePlaceholder();
+  };
+
+  peer.onicecandidate = (ev) => {
+    if (phoneRtcPc !== peer) return;
+    if (ev.candidate && desktopWs && desktopWs.readyState === WebSocket.OPEN) {
+      try {
+        desktopWs.send(JSON.stringify({ type: 'rtc-ice', candidate: ev.candidate }));
+      } catch (_) {}
+    }
+  };
+
+  const onState = () => {
+    if (phoneRtcPc !== peer) return;
+    const st = peer.connectionState || peer.iceConnectionState;
+    if (st === 'failed' || st === 'closed') {
+      cleanupPhoneRtc();
+    }
+  };
+  peer.onconnectionstatechange = onState;
+  peer.oniceconnectionstatechange = onState;
+
+  await peer.setRemoteDescription(new RTCSessionDescription(sdp));
+  while (pendingRtcIce.length > 0 && phoneRtcPc === peer) {
+    const c = pendingRtcIce.shift();
+    await peer.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+  }
+
+  const answer = await peer.createAnswer();
+  if (phoneRtcPc !== peer) return;
+  await peer.setLocalDescription(answer);
+  if (desktopWs && desktopWs.readyState === WebSocket.OPEN) {
+    desktopWs.send(JSON.stringify({ type: 'rtc-answer', sdp: peer.localDescription }));
+  }
+}
+
 function connectDesktopWebSocket(wsUrl) {
   if (desktopWs) {
     try { desktopWs.close(); } catch (_) {}
@@ -579,35 +681,41 @@ function connectDesktopWebSocket(wsUrl) {
   desktopWs = new WebSocket(wsUrl);
   desktopWs.binaryType = 'arraybuffer';
 
+  desktopWs.onopen = () => {
+    try {
+      desktopWs.send(JSON.stringify({ type: 'rtc-request-offer' }));
+    } catch (_) {}
+  };
+
   desktopWs.onmessage = async (ev) => {
     if (typeof ev.data === 'string') {
       try {
         const msg = JSON.parse(ev.data);
+        if (!msg) return;
         if (msg.type === 'phone-status') {
           updatePhoneStatusUi(msg.status);
+          if (!msg.status?.connected) cleanupPhoneRtc();
+        } else if (msg.type === 'rtc-offer' && msg.sdp) {
+          await handlePhoneRtcOffer(msg.sdp);
+        } else if (msg.type === 'rtc-ice' && msg.candidate) {
+          if (phoneRtcPc && phoneRtcPc.remoteDescription) {
+            await phoneRtcPc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+          } else {
+            pendingRtcIce.push(msg.candidate);
+          }
         }
       } catch (_) {}
       return;
     }
 
     if (!isPhoneStreamSource()) return;
-    try {
-      const blob = new Blob([ev.data], { type: 'image/jpeg' });
-      const bmp = await createImageBitmap(blob);
-      if (phoneBitmap) {
-        try { phoneBitmap.close(); } catch (_) {}
-      }
-      phoneBitmap = bmp;
-      if (phoneFrameCanvas.width !== bmp.width || phoneFrameCanvas.height !== bmp.height) {
-        phoneFrameCanvas.width = bmp.width;
-        phoneFrameCanvas.height = bmp.height;
-      }
-      phoneFrameCtx.drawImage(bmp, 0, 0);
-      hidePlaceholder();
-    } catch (_) {}
+    if (phoneRtcActive && phoneRtcVideo.readyState >= 2) return;
+    pendingJpegBuffer = ev.data;
+    decodeLatestJpeg();
   };
 
   desktopWs.onclose = () => {
+    cleanupPhoneRtc();
     setTimeout(() => {
       if (lanInfo?.desktopWsUrl) connectDesktopWebSocket(lanInfo.desktopWsUrl);
     }, 1500);
@@ -617,15 +725,18 @@ function connectDesktopWebSocket(wsUrl) {
 function getActiveFrameSource() {
   if (settings.cameraSource === 'webcam') {
     if (webcamVideo.readyState >= 2 && webcamVideo.videoWidth > 0) {
-      return { el: webcamVideo, w: webcamVideo.videoWidth, h: webcamVideo.videoHeight };
+      return { el: webcamVideo, w: webcamVideo.videoWidth, h: webcamVideo.videoHeight, transport: 'webcam' };
     }
   } else if (isPhoneStreamSource()) {
+    if (phoneRtcActive && phoneRtcVideo.readyState >= 2 && phoneRtcVideo.videoWidth > 0) {
+      return { el: phoneRtcVideo, w: phoneRtcVideo.videoWidth, h: phoneRtcVideo.videoHeight, transport: 'webrtc' };
+    }
     if (phoneBitmap && phoneFrameCanvas.width > 0 && phoneFrameCanvas.height > 0) {
-      return { el: phoneFrameCanvas, w: phoneFrameCanvas.width, h: phoneFrameCanvas.height };
+      return { el: phoneFrameCanvas, w: phoneFrameCanvas.width, h: phoneFrameCanvas.height, transport: 'jpeg' };
     }
   } else if (settings.cameraSource === 'mjpeg') {
     if (mjpegActive && mjpegImg.complete && mjpegImg.naturalWidth > 0) {
-      return { el: mjpegImg, w: mjpegImg.naturalWidth, h: mjpegImg.naturalHeight };
+      return { el: mjpegImg, w: mjpegImg.naturalWidth, h: mjpegImg.naturalHeight, transport: 'mjpeg' };
     }
   }
   return null;
@@ -1043,7 +1154,8 @@ function renderPreviewLoop() {
     fpsFrames += 1;
     const now = performance.now();
     if (now - lastFpsTick >= 1000) {
-      fpsBadge.textContent = `${fpsFrames} FPS (${src.w}x${src.h})`;
+      const rtcTag = src.transport === 'webrtc' ? ' · WebRTC' : '';
+      fpsBadge.textContent = `${fpsFrames} FPS (${src.w}x${src.h}${rtcTag})`;
       fpsFrames = 0;
       lastFpsTick = now;
     }
@@ -1134,7 +1246,7 @@ function runDetectionTick() {
     }
   }
 
-  setTimeout(runDetectionTick, 110);
+  setTimeout(runDetectionTick, 130);
 }
 
 function bindEvents() {

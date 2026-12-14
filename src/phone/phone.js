@@ -35,7 +35,7 @@
     } else if (isUsbMode) {
       resSelect.value = '1920x1080';
       fpsSelect.value = '60';
-      qualitySelect.value = '1.0';
+      qualitySelect.value = '0.85';
     }
   } catch (_) {}
 
@@ -66,7 +66,19 @@
   let lastSendAt = 0;
   let encodingBusy = false;
 
-  const canvas = document.createElement('canvas');
+  // Local WebRTC state
+  let pc = null;
+  let rtcSender = null;
+  let webrtcConnected = false;
+  let rtcStatsTimer = null;
+  let rtcFallbackTimer = null;
+  let pendingIce = [];
+  let lastRtcFramesSent = 0;
+  let lastRtcStatsAt = 0;
+
+  // OffscreenCanvas (faster in Chromium/Android) with fallback to HTMLCanvasElement
+  const useOffscreen = typeof OffscreenCanvas !== 'undefined';
+  const canvas = useOffscreen ? new OffscreenCanvas(640, 480) : document.createElement('canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
 
   function setStatus(mode, text) {
@@ -99,6 +111,170 @@
     return { width: w, height: h };
   }
 
+  function getTargetFps() {
+    return Math.max(4, Math.min(60, Number(fpsSelect.value) || 12));
+  }
+
+  async function applySenderFramerate(sender, fps) {
+    if (!sender || typeof sender.getParameters !== 'function') return;
+    try {
+      const p = sender.getParameters();
+      p.degradationPreference = 'maintain-framerate';
+      if (!Array.isArray(p.encodings) || p.encodings.length === 0) {
+        p.encodings = [{}];
+      }
+      p.encodings[0].maxBitrate = 16000000;
+      p.encodings[0].maxFramerate = fps;
+      await sender.setParameters(p);
+    } catch (_) {}
+  }
+
+  function closeWebRtc() {
+    clearInterval(rtcStatsTimer);
+    rtcStatsTimer = null;
+    clearTimeout(rtcFallbackTimer);
+    rtcFallbackTimer = null;
+    webrtcConnected = false;
+    rtcSender = null;
+    pendingIce = [];
+    lastRtcFramesSent = 0;
+    lastRtcStatsAt = 0;
+    if (pc) {
+      try { pc.onicecandidate = null; } catch (_) {}
+      try { pc.onconnectionstatechange = null; } catch (_) {}
+      try { pc.oniceconnectionstatechange = null; } catch (_) {}
+      try { pc.close(); } catch (_) {}
+      pc = null;
+    }
+  }
+
+  async function startWebRtc() {
+    if (
+      !running ||
+      !stream ||
+      !ws ||
+      ws.readyState !== WebSocket.OPEN ||
+      typeof RTCPeerConnection !== 'function'
+    ) {
+      return;
+    }
+
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) return;
+
+    closeWebRtc();
+
+    const peer = new RTCPeerConnection({ iceServers: [] });
+    pc = peer;
+    rtcSender = peer.addTrack(videoTrack, stream);
+    applySenderFramerate(rtcSender, getTargetFps());
+
+    peer.onicecandidate = (ev) => {
+      if (pc !== peer) return;
+      if (ev.candidate && ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'rtc-ice', candidate: ev.candidate }));
+        } catch (_) {}
+      }
+    };
+
+    const handleRtcState = () => {
+      if (pc !== peer) return;
+      const connState = peer.connectionState || peer.iceConnectionState;
+      const iceState = peer.iceConnectionState;
+      if (
+        connState === 'connected' ||
+        iceState === 'connected' ||
+        iceState === 'completed'
+      ) {
+        if (!webrtcConnected) {
+          webrtcConnected = true;
+          clearTimeout(rtcFallbackTimer);
+          rtcFallbackTimer = null;
+          clearTimeout(timerId);
+          cancelAnimationFrame(rafId);
+          setStatus('live', 'WebRTC Aktif');
+          hintText.textContent = 'WebRTC donanım akışı aktif (yerel ağ — yüksek FPS)';
+
+          lastRtcFramesSent = 0;
+          lastRtcStatsAt = performance.now();
+          rtcStatsTimer = setInterval(async () => {
+            if (!webrtcConnected || pc !== peer || !ws || ws.readyState !== WebSocket.OPEN) {
+              return;
+            }
+            try {
+              const stats = await peer.getStats();
+              let fps = 0;
+              stats.forEach((report) => {
+                if (
+                  report.type === 'outbound-rtp' &&
+                  (report.kind === 'video' || report.mediaType === 'video')
+                ) {
+                  if (typeof report.framesPerSecond === 'number' && report.framesPerSecond > 0) {
+                    fps = Math.round(report.framesPerSecond);
+                  } else if (typeof report.framesSent === 'number') {
+                    const nowTs = performance.now();
+                    const dt = (nowTs - lastRtcStatsAt) / 1000;
+                    if (lastRtcFramesSent > 0 && dt > 0.2) {
+                      fps = Math.max(0, Math.round((report.framesSent - lastRtcFramesSent) / dt));
+                    }
+                    lastRtcFramesSent = report.framesSent;
+                    lastRtcStatsAt = nowTs;
+                  }
+                }
+              });
+              fpsChip.textContent = `${fps} FPS · RTC`;
+              ws.send(
+                JSON.stringify({
+                  type: 'rtc-stats',
+                  transport: 'webrtc',
+                  fps,
+                  width: video.videoWidth || 0,
+                  height: video.videoHeight || 0
+                })
+              );
+            } catch (_) {}
+          }, 1000);
+        }
+      } else if (
+        connState === 'failed' ||
+        connState === 'disconnected' ||
+        connState === 'closed' ||
+        iceState === 'failed' ||
+        iceState === 'disconnected' ||
+        iceState === 'closed'
+      ) {
+        if (running) {
+          closeWebRtc();
+          setStatus('live', 'Yayın Aktif');
+          hintText.textContent = isUsbMode
+            ? 'USB kablosu üzerinden optimize JPEG akışı aktif.'
+            : 'JPEG yedek akışı aktif.';
+          scheduleNextFrame();
+        }
+      }
+    };
+
+    peer.onconnectionstatechange = handleRtcState;
+    peer.oniceconnectionstatechange = handleRtcState;
+
+    rtcFallbackTimer = setTimeout(() => {
+      if (pc === peer && !webrtcConnected) {
+        closeWebRtc();
+      }
+    }, 5000);
+
+    try {
+      const offer = await peer.createOffer();
+      if (pc !== peer) return;
+      await peer.setLocalDescription(offer);
+      if (pc !== peer || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: 'rtc-offer', sdp: peer.localDescription }));
+    } catch (_) {
+      if (pc === peer) closeWebRtc();
+    }
+  }
+
   async function startCamera() {
     stopCamera();
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
@@ -107,7 +283,7 @@
 
     const { width, height } = parseResolution();
     const facingMode = facingSelect.value;
-    const fps = Math.max(4, Math.min(60, Number(fpsSelect.value) || 12));
+    const fps = getTargetFps();
 
     const candidates = [
       {
@@ -199,9 +375,34 @@
       try {
         ws.send(JSON.stringify(info));
       } catch (_) {}
+      startWebRtc();
+    };
+
+    ws.onmessage = async (ev) => {
+      if (typeof ev.data !== 'string') return;
+      try {
+        const msg = JSON.parse(ev.data);
+        if (!msg) return;
+        if (msg.type === 'rtc-request-offer') {
+          startWebRtc();
+        } else if (msg.type === 'rtc-answer' && pc && msg.sdp) {
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          while (pendingIce.length > 0 && pc) {
+            const c = pendingIce.shift();
+            await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+          }
+        } else if (msg.type === 'rtc-ice' && pc && msg.candidate) {
+          if (pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+          } else {
+            pendingIce.push(msg.candidate);
+          }
+        }
+      } catch (_) {}
     };
 
     ws.onclose = (ev) => {
+      closeWebRtc();
       if (!running) {
         setStatus('', 'Bağlı Değil');
         return;
@@ -222,20 +423,30 @@
     };
   }
 
-  function scheduleNextFrame() {
-    if (!running) return;
-    const fps = Math.max(4, Math.min(60, Number(fpsSelect.value) || 12));
-    if (fps >= 24 && document.visibilityState === 'visible') {
-      rafId = requestAnimationFrame(captureAndSend);
-    } else {
-      const intervalMs = Math.max(15, Math.round(1000 / fps));
-      timerId = setTimeout(captureAndSend, intervalMs);
-    }
+  function scheduleNextFrame(delayMs = null) {
+    if (!running || webrtcConnected) return;
+    clearTimeout(timerId);
+    cancelAnimationFrame(rafId);
+    const fps = getTargetFps();
+    const wait =
+      typeof delayMs === 'number'
+        ? Math.max(0, Math.round(delayMs))
+        : Math.max(4, Math.round(1000 / fps));
+    timerId = setTimeout(captureAndSend, wait);
   }
 
-  function captureAndSend() {
-    if (!running) return;
-    const fps = Math.max(4, Math.min(60, Number(fpsSelect.value) || 12));
+  function encodeCanvasBlob(quality) {
+    if (useOffscreen && typeof canvas.convertToBlob === 'function') {
+      return canvas.convertToBlob({ type: 'image/jpeg', quality });
+    }
+    return new Promise((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', quality);
+    });
+  }
+
+  async function captureAndSend() {
+    if (!running || webrtcConnected) return;
+    const fps = getTargetFps();
     const minIntervalMs = 1000 / fps;
     const now = performance.now();
 
@@ -249,7 +460,8 @@
       video.videoWidth === 0 ||
       video.videoHeight === 0
     ) {
-      scheduleNextFrame();
+      const wait = Math.max(4, minIntervalMs - (now - lastSendAt));
+      scheduleNextFrame(wait);
       return;
     }
 
@@ -263,33 +475,35 @@
     }
 
     encodingBusy = true;
-    ctx.drawImage(video, 0, 0, targetW, targetH);
-    const quality = Math.max(0.4, Math.min(1.0, Number(qualitySelect.value) || 0.72));
-
-    canvas.toBlob(
-      (blob) => {
-        encodingBusy = false;
-        if (
-          blob &&
-          running &&
-          ws &&
-          ws.readyState === WebSocket.OPEN &&
-          ws.bufferedAmount < MAX_WS_BUFFER
-        ) {
-          ws.send(blob);
-          sentFrames += 1;
-          const tick = performance.now();
-          if (tick - lastFpsTick >= 1000) {
-            fpsChip.textContent = `${sentFrames} FPS`;
-            sentFrames = 0;
-            lastFpsTick = tick;
-          }
+    const tStart = performance.now();
+    try {
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+      const quality = Math.max(0.4, Math.min(1.0, Number(qualitySelect.value) || 0.72));
+      const blob = await encodeCanvasBlob(quality);
+      if (
+        blob &&
+        running &&
+        !webrtcConnected &&
+        ws &&
+        ws.readyState === WebSocket.OPEN &&
+        ws.bufferedAmount < MAX_WS_BUFFER
+      ) {
+        ws.send(blob);
+        sentFrames += 1;
+        const tick = performance.now();
+        if (tick - lastFpsTick >= 1000) {
+          fpsChip.textContent = `${sentFrames} FPS · JPEG`;
+          sentFrames = 0;
+          lastFpsTick = tick;
         }
-        scheduleNextFrame();
-      },
-      'image/jpeg',
-      quality
-    );
+      }
+    } catch (_) {
+    } finally {
+      encodingBusy = false;
+    }
+
+    const encodeElapsedMs = performance.now() - tStart;
+    scheduleNextFrame(Math.max(0, minIntervalMs - encodeElapsedMs));
   }
 
   async function startAll() {
@@ -301,9 +515,10 @@
       await requestWakeLock();
       await startCamera();
       connectSocket();
-      scheduleNextFrame();
+      scheduleNextFrame(0);
     } catch (err) {
       running = false;
+      closeWebRtc();
       toggleBtn.textContent = 'Kamerayı Başlat';
       toggleBtn.classList.remove('active');
       dimBtn.disabled = true;
@@ -318,6 +533,7 @@
     clearTimeout(timerId);
     cancelAnimationFrame(rafId);
     clearTimeout(reconnectTimer);
+    closeWebRtc();
     if (ws) {
       try { ws.close(); } catch (_) {}
       ws = null;
@@ -346,6 +562,15 @@
       if (!running) return;
       try {
         await startCamera();
+        const newTrack = stream?.getVideoTracks()?.[0];
+        if (webrtcConnected && rtcSender && newTrack) {
+          try {
+            await rtcSender.replaceTrack(newTrack);
+            await applySenderFramerate(rtcSender, getTargetFps());
+          } catch (_) {
+            startWebRtc();
+          }
+        }
       } catch (err) {
         hintText.textContent = `Kamera değiştirilemedi: ${err.message}`;
       }

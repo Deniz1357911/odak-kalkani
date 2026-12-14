@@ -148,6 +148,58 @@ test('LanServer serves desktop assets, WASM MIME types, phone HTTPS page, WSS PI
     const relayed = await relayedPromise;
     assert.deepEqual(relayed, fakeJpeg);
 
+    // 5a. Bidirectional WebRTC signaling & rtc-stats relay
+    const nextTextMsg = (ws, predicate) =>
+      new Promise((resolve) => {
+        const handler = (data, isBinary) => {
+          if (isBinary) return;
+          const msg = JSON.parse(data.toString('utf8'));
+          if (predicate(msg)) {
+            ws.removeListener('message', handler);
+            resolve(msg);
+          }
+        };
+        ws.on('message', handler);
+      });
+
+    const reqOfferPromise = nextTextMsg(phoneWs, (m) => m.type === 'rtc-request-offer');
+    desktopWs.send(JSON.stringify({ type: 'rtc-request-offer' }));
+    assert.equal((await reqOfferPromise).type, 'rtc-request-offer');
+
+    const offerPromise = nextTextMsg(desktopWs, (m) => m.type === 'rtc-offer');
+    phoneWs.send(JSON.stringify({ type: 'rtc-offer', sdp: { type: 'offer', sdp: 'v=0' } }));
+    assert.equal((await offerPromise).sdp.type, 'offer');
+
+    const answerPromise = nextTextMsg(phoneWs, (m) => m.type === 'rtc-answer');
+    desktopWs.send(JSON.stringify({ type: 'rtc-answer', sdp: { type: 'answer', sdp: 'v=0' } }));
+    assert.equal((await answerPromise).sdp.type, 'answer');
+
+    const iceToDesktopPromise = nextTextMsg(desktopWs, (m) => m.type === 'rtc-ice');
+    phoneWs.send(JSON.stringify({ type: 'rtc-ice', candidate: { candidate: 'a=candidate:1' } }));
+    assert.equal((await iceToDesktopPromise).candidate.candidate, 'a=candidate:1');
+
+    const iceToPhonePromise = nextTextMsg(phoneWs, (m) => m.type === 'rtc-ice');
+    desktopWs.send(JSON.stringify({ type: 'rtc-ice', candidate: { candidate: 'a=candidate:2' } }));
+    assert.equal((await iceToPhonePromise).candidate.candidate, 'a=candidate:2');
+
+    const rtcStatsPromise = nextTextMsg(
+      desktopWs,
+      (m) => m.type === 'phone-status' && m.status?.transport === 'webrtc'
+    );
+    phoneWs.send(
+      JSON.stringify({
+        type: 'rtc-stats',
+        transport: 'webrtc',
+        fps: 59,
+        width: 1920,
+        height: 1080
+      })
+    );
+    const statsMsg = await rtcStatsPromise;
+    assert.equal(statsMsg.status.fps, 59);
+    assert.equal(statsMsg.status.width, 1920);
+    assert.equal(statsMsg.status.height, 1080);
+
     phoneWs.close();
     desktopWs.close();
 

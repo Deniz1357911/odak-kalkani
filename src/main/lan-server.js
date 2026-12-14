@@ -117,6 +117,7 @@ class LanServer {
       width: 0,
       height: 0,
       fps: 0,
+      transport: '',
       lastFrameAt: 0
     };
     this._frameCounter = 0;
@@ -328,6 +329,25 @@ class LanServer {
     this.wssDesktop.on('connection', (ws) => {
       this.desktopClients.add(ws);
       ws.send(JSON.stringify({ type: 'phone-status', status: this.phoneStatus }));
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        try {
+          const text = data.toString('utf8');
+          const msg = JSON.parse(text);
+          if (
+            msg &&
+            (msg.type === 'rtc-answer' ||
+              msg.type === 'rtc-ice' ||
+              msg.type === 'rtc-request-offer')
+          ) {
+            for (const client of this.phoneClients) {
+              if (client.readyState === WebSocket.OPEN) {
+                client.send(text);
+              }
+            }
+          }
+        } catch (_) {}
+      });
       ws.on('close', () => {
         this.desktopClients.delete(ws);
       });
@@ -373,6 +393,7 @@ class LanServer {
         width: 0,
         height: 0,
         fps: 0,
+        transport: 'jpeg',
         lastFrameAt: Date.now()
       };
       this._emitPhoneStatus();
@@ -380,11 +401,26 @@ class LanServer {
       ws.on('message', (data, isBinary) => {
         if (!isBinary) {
           try {
-            const msg = JSON.parse(data.toString('utf8'));
-            if (msg && msg.type === 'hello') {
+            const text = data.toString('utf8');
+            const msg = JSON.parse(text);
+            if (!msg) return;
+            if (msg.type === 'hello') {
               this.phoneStatus.device = msg.device || 'Telefon Kamerası';
               this.phoneStatus.width = Number(msg.width || 0);
               this.phoneStatus.height = Number(msg.height || 0);
+              this._emitPhoneStatus();
+            } else if (msg.type === 'rtc-offer' || msg.type === 'rtc-ice') {
+              for (const client of this.desktopClients) {
+                if (client.readyState === WebSocket.OPEN) {
+                  client.send(text);
+                }
+              }
+            } else if (msg.type === 'rtc-stats') {
+              this.phoneStatus.fps = Number(msg.fps || 0);
+              this.phoneStatus.transport = msg.transport || 'webrtc';
+              if (Number(msg.width) > 0) this.phoneStatus.width = Number(msg.width);
+              if (Number(msg.height) > 0) this.phoneStatus.height = Number(msg.height);
+              this.phoneStatus.lastFrameAt = Date.now();
               this._emitPhoneStatus();
             }
           } catch (_) {}
@@ -392,6 +428,7 @@ class LanServer {
         }
 
         this._frameCounter += 1;
+        this.phoneStatus.transport = 'jpeg';
         this.phoneStatus.lastFrameAt = Date.now();
 
         // Relay binary JPEG directly to desktop renderer clients (allow up to 6 MB for 1080p60)
@@ -411,6 +448,7 @@ class LanServer {
             width: 0,
             height: 0,
             fps: 0,
+            transport: '',
             lastFrameAt: 0
           };
           this._emitPhoneStatus();
@@ -435,9 +473,11 @@ class LanServer {
 
     this._fpsInterval = setInterval(() => {
       if (this.phoneStatus.connected) {
-        this.phoneStatus.fps = this._frameCounter;
-        this._frameCounter = 0;
-        this._emitPhoneStatus();
+        if (this._frameCounter > 0 || this.phoneStatus.transport !== 'webrtc') {
+          this.phoneStatus.fps = this._frameCounter;
+          this._frameCounter = 0;
+          this._emitPhoneStatus();
+        }
       } else {
         this._frameCounter = 0;
       }

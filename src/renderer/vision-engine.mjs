@@ -47,6 +47,11 @@ export class VisionEngine {
       this._bookCropCanvas.width = 448;
       this._bookCropCanvas.height = 448;
     }
+
+    this._aiCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+    this._aiCtx = this._aiCanvas
+      ? this._aiCanvas.getContext('2d', { alpha: false })
+      : null;
   }
 
   async init() {
@@ -453,10 +458,25 @@ export class VisionEngine {
     const ts = Math.max(performance.now(), this._lastTs + 1);
     this._lastTs = ts;
 
-    const objRes = this.objectDetector.detectForVideo(source, ts);
-    const faceRes = this.faceLandmarker.detectForVideo(source, ts);
-    const handRes = this.handLandmarker.detectForVideo(source, ts);
-    const poseRes = this.poseLandmarker ? this.poseLandmarker.detectForVideo(source, ts) : null;
+    let detectSource = source;
+    let detectW = width;
+    let detectH = height;
+    if (this._aiCtx && (width > 640 || height > 640)) {
+      const scale = 640 / Math.max(width, height);
+      detectW = Math.max(64, Math.round(width * scale));
+      detectH = Math.max(64, Math.round(height * scale));
+      if (this._aiCanvas.width !== detectW || this._aiCanvas.height !== detectH) {
+        this._aiCanvas.width = detectW;
+        this._aiCanvas.height = detectH;
+      }
+      this._aiCtx.drawImage(source, 0, 0, detectW, detectH);
+      detectSource = this._aiCanvas;
+    }
+
+    const objRes = this.objectDetector.detectForVideo(detectSource, ts);
+    const faceRes = this.faceLandmarker.detectForVideo(detectSource, ts);
+    const handRes = this.handLandmarker.detectForVideo(detectSource, ts);
+    const poseRes = this.poseLandmarker ? this.poseLandmarker.detectForVideo(detectSource, ts) : null;
 
     const objects = [];
     for (const det of objRes?.detections || []) {
@@ -464,10 +484,10 @@ export class VisionEngine {
       const box = det.boundingBox;
       if (!cat0 || !box) continue;
       const normBox = {
-        xMin: box.originX / width,
-        yMin: box.originY / height,
-        xMax: (box.originX + box.width) / width,
-        yMax: (box.originY + box.height) / height
+        xMin: box.originX / detectW,
+        yMin: box.originY / detectH,
+        xMax: (box.originX + box.width) / detectW,
+        yMax: (box.originY + box.height) / detectH
       };
       const label0 = String(cat0.categoryName || '').toLowerCase();
       const score0 = Number(cat0.score || 0);
