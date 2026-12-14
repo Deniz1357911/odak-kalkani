@@ -71,10 +71,10 @@ public class MainActivity extends Activity {
         }
     };
 
-    private static final int[] RESOLUTIONS_W = {1920, 1280};
-    private static final int[] RESOLUTIONS_H = {1080, 720};
-    private static final int[] FPS_VALUES = {60, 30};
-    private static final int[] BITRATE_VALUES = {12_000_000, 8_000_000, 4_000_000};
+    private static final int[] RESOLUTIONS_W = {3840, 1920, 1280};
+    private static final int[] RESOLUTIONS_H = {2160, 1080, 720};
+    private static final int[] BITRATE_VALUES = {20_000_000, 12_000_000, 8_000_000, 4_000_000};
+    private int[] fpsValues = new int[]{60, 30};
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -100,8 +100,8 @@ public class MainActivity extends Activity {
                     }
                     hintText.setText(
                         highSpeedMode
-                            ? "60 FPS donanım modu aktif — telefon sabitlenebilir."
-                            : "Standart kamera modu aktif (" + width + "x" + height + ")."
+                            ? targetFps + " FPS donanım modu aktif (" + width + "x" + height + ")."
+                            : "Standart kamera modu aktif (" + width + "x" + height + " @ 30 FPS)."
                     );
                 });
             }
@@ -277,20 +277,62 @@ public class MainActivity extends Activity {
 
     private void setupSpinners() {
         facingSpinner.setAdapter(makeDarkAdapter(new String[]{"Arka Kamera", "Ön Kamera"}));
-        resSpinner.setAdapter(makeDarkAdapter(new String[]{"1920x1080", "1280x720"}));
-        fpsSpinner.setAdapter(makeDarkAdapter(new String[]{"60 FPS", "30 FPS"}));
-        bitrateSpinner.setAdapter(makeDarkAdapter(new String[]{"Yüksek (12 Mbps)", "Dengeli (8 Mbps)", "Hızlı (4 Mbps)"}));
+        resSpinner.setAdapter(makeDarkAdapter(new String[]{
+            "4K (3840x2160 · 30 FPS)",
+            "1080p (1920x1080)",
+            "720p (1280x720)"
+        }));
+        bitrateSpinner.setAdapter(makeDarkAdapter(new String[]{
+            "Ultra (20 Mbps)",
+            "Yüksek (12 Mbps)",
+            "Dengeli (8 Mbps)",
+            "Hızlı (4 Mbps)"
+        }));
         rotationSpinner.setAdapter(makeDarkAdapter(new String[]{"Otomatik", "0°", "90°", "180°", "270°"}));
+        refreshFpsSpinner(false, 60);
 
         AdapterView.OnItemSelectedListener restartListener = new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 if (restoringUi) return;
-                savePrefs();
+
                 if (parent == rotationSpinner) {
+                    savePrefs();
                     updateRotationQuarter();
                     return;
                 }
+
+                if (parent == facingSpinner) {
+                    boolean wantFront = position == 1;
+                    int prevFps = getSelectedFps();
+                    restoringUi = true;
+                    try {
+                        refreshFpsSpinner(wantFront, prevFps);
+                    } finally {
+                        restoringUi = false;
+                    }
+                } else if (parent == resSpinner && position == 0) {
+                    int fps30Idx = findFpsIndex(30);
+                    if (fps30Idx >= 0 && fpsSpinner.getSelectedItemPosition() != fps30Idx) {
+                        restoringUi = true;
+                        try {
+                            fpsSpinner.setSelection(fps30Idx);
+                        } finally {
+                            restoringUi = false;
+                        }
+                    }
+                    hintText.setText("4K modunda en fazla 30 FPS desteklenir.");
+                } else if (parent == fpsSpinner && getSelectedFps() > 30 && resSpinner.getSelectedItemPosition() == 0) {
+                    restoringUi = true;
+                    try {
+                        resSpinner.setSelection(1);
+                    } finally {
+                        restoringUi = false;
+                    }
+                    hintText.setText(getSelectedFps() + " FPS için çözünürlük 1080p olarak ayarlandı.");
+                }
+
+                savePrefs();
                 if (streaming) {
                     restartCameraOnly();
                 }
@@ -307,14 +349,61 @@ public class MainActivity extends Activity {
         rotationSpinner.setOnItemSelectedListener(restartListener);
     }
 
+    private void refreshFpsSpinner(boolean frontCamera, int preferredFps) {
+        int maxFps = HighSpeedCameraStreamer.queryMaxHighSpeedFps(this, frontCamera);
+        if (maxFps >= 120) {
+            fpsValues = new int[]{120, 60, 30};
+            fpsSpinner.setAdapter(makeDarkAdapter(new String[]{"120 FPS", "60 FPS", "30 FPS"}));
+        } else if (maxFps >= 60) {
+            fpsValues = new int[]{60, 30};
+            fpsSpinner.setAdapter(makeDarkAdapter(new String[]{"60 FPS", "30 FPS"}));
+        } else {
+            fpsValues = new int[]{30};
+            fpsSpinner.setAdapter(makeDarkAdapter(new String[]{"30 FPS"}));
+        }
+
+        int idx = findFpsIndex(preferredFps);
+        if (idx < 0) {
+            idx = findFpsIndex(60);
+        }
+        if (idx < 0) idx = 0;
+        fpsSpinner.setSelection(idx);
+    }
+
+    private int findFpsIndex(int fps) {
+        for (int i = 0; i < fpsValues.length; i++) {
+            if (fpsValues[i] == fps) return i;
+        }
+        return -1;
+    }
+
+    private int getSelectedFps() {
+        int idx = fpsSpinner.getSelectedItemPosition();
+        if (idx >= 0 && idx < fpsValues.length) {
+            return fpsValues[idx];
+        }
+        return 60;
+    }
+
     private void loadPrefs() {
         restoringUi = true;
         try {
             SharedPreferences p = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-            facingSpinner.setSelection(Math.min(1, Math.max(0, p.getInt("facing", 0))));
-            resSpinner.setSelection(Math.min(1, Math.max(0, p.getInt("res", 0))));
-            fpsSpinner.setSelection(Math.min(1, Math.max(0, p.getInt("fps", 0))));
-            bitrateSpinner.setSelection(Math.min(2, Math.max(0, p.getInt("bitrate", 1))));
+            int facingIdx = Math.min(1, Math.max(0, p.getInt("facing", 0)));
+            facingSpinner.setSelection(facingIdx);
+            boolean wantFront = facingIdx == 1;
+
+            int savedRes = p.contains("res_v2") ? p.getInt("res_v2", 1) : 1;
+            resSpinner.setSelection(Math.min(RESOLUTIONS_W.length - 1, Math.max(0, savedRes)));
+
+            int savedFps = p.getInt("fps_value", 60);
+            if (resSpinner.getSelectedItemPosition() == 0) {
+                savedFps = 30;
+            }
+            refreshFpsSpinner(wantFront, savedFps);
+
+            int savedBitrate = p.contains("bitrate_v2") ? p.getInt("bitrate_v2", 2) : 2;
+            bitrateSpinner.setSelection(Math.min(BITRATE_VALUES.length - 1, Math.max(0, savedBitrate)));
             rotationSpinner.setSelection(Math.min(4, Math.max(0, p.getInt("rotation", 0))));
             String savedUrl = p.getString("ws_url", "");
             if (savedUrl != null && !savedUrl.isEmpty()) {
@@ -328,9 +417,9 @@ public class MainActivity extends Activity {
     private void savePrefs() {
         SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
         ed.putInt("facing", facingSpinner.getSelectedItemPosition());
-        ed.putInt("res", resSpinner.getSelectedItemPosition());
-        ed.putInt("fps", fpsSpinner.getSelectedItemPosition());
-        ed.putInt("bitrate", bitrateSpinner.getSelectedItemPosition());
+        ed.putInt("res_v2", resSpinner.getSelectedItemPosition());
+        ed.putInt("fps_value", getSelectedFps());
+        ed.putInt("bitrate_v2", bitrateSpinner.getSelectedItemPosition());
         ed.putInt("rotation", rotationSpinner.getSelectedItemPosition());
         ed.putString("ws_url", wsUrlInput.getText().toString().trim());
         ed.apply();
@@ -397,16 +486,18 @@ public class MainActivity extends Activity {
 
     private void restartCameraOnly() {
         boolean wantFront = facingSpinner.getSelectedItemPosition() == 1;
-        int resIdx = Math.min(1, Math.max(0, resSpinner.getSelectedItemPosition()));
-        int fpsIdx = Math.min(1, Math.max(0, fpsSpinner.getSelectedItemPosition()));
-        int brIdx = Math.min(2, Math.max(0, bitrateSpinner.getSelectedItemPosition()));
+        int resIdx = Math.min(RESOLUTIONS_W.length - 1, Math.max(0, resSpinner.getSelectedItemPosition()));
+        int reqW = RESOLUTIONS_W[resIdx];
+        int reqH = RESOLUTIONS_H[resIdx];
+        int reqFps = resIdx == 0 ? 30 : getSelectedFps();
+        int brIdx = Math.min(BITRATE_VALUES.length - 1, Math.max(0, bitrateSpinner.getSelectedItemPosition()));
 
         streamer.start(
             previewView,
             wantFront,
-            RESOLUTIONS_W[resIdx],
-            RESOLUTIONS_H[resIdx],
-            FPS_VALUES[fpsIdx],
+            reqW,
+            reqH,
+            reqFps,
             BITRATE_VALUES[brIdx]
         );
     }

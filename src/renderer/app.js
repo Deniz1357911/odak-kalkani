@@ -18,7 +18,7 @@ const stopBtn = document.getElementById('stopBtn');
 
 const stageFrame = document.getElementById('stageFrame');
 const previewCanvas = document.getElementById('previewCanvas');
-const previewCtx = previewCanvas.getContext('2d', { alpha: false, desynchronized: true });
+const previewCtx = previewCanvas.getContext('2d', { alpha: false });
 const cameraPlaceholder = document.getElementById('cameraPlaceholder');
 const placeholderText = document.getElementById('placeholderText');
 const stageAlertBanner = document.getElementById('stageAlertBanner');
@@ -171,6 +171,7 @@ let phoneH264WaitingKey = true;
 let phoneH264NeedsReset = false;
 let phoneH264Codec = '';
 let phoneH264RotQuarter = 0;
+const phoneH264RotMap = new Map();
 let lastH264KeyReqAt = 0;
 let lastH264TsUs = -1;
 let usbApkInstalled = false;
@@ -658,6 +659,7 @@ function cleanupPhoneH264() {
   phoneH264NeedsReset = false;
   phoneH264Codec = '';
   lastH264TsUs = -1;
+  phoneH264RotMap.clear();
   if (phoneH264Decoder) {
     try {
       if (phoneH264Decoder.state !== 'closed') {
@@ -712,7 +714,10 @@ function ensurePhoneH264Decoder() {
         const fw = frame.displayWidth || frame.codedWidth;
         const fh = frame.displayHeight || frame.codedHeight;
         if (fw > 0 && fh > 0) {
-          const rq = phoneH264RotQuarter;
+          const rq = phoneH264RotMap.has(frame.timestamp)
+            ? phoneH264RotMap.get(frame.timestamp)
+            : phoneH264RotQuarter;
+          phoneH264RotMap.delete(frame.timestamp);
           const outW = rq === 1 || rq === 3 ? fh : fw;
           const outH = rq === 1 || rq === 3 ? fw : fh;
           if (phoneFrameCanvas.width !== outW || phoneFrameCanvas.height !== outH) {
@@ -767,7 +772,7 @@ function handleH264Packet(arrayBuf) {
       try {
         dec.configure({
           codec,
-          hardwareAcceleration: 'prefer-hardware',
+          hardwareAcceleration: 'prefer-software',
           optimizeForLatency: true
         });
       } catch (_) {
@@ -785,7 +790,7 @@ function handleH264Packet(arrayBuf) {
     return;
   }
 
-  if (dec.decodeQueueSize > 15 && !isKey) {
+  if (dec.decodeQueueSize > 24 && !isKey) {
     phoneH264WaitingKey = true;
     phoneH264NeedsReset = true;
     requestH264Keyframe();
@@ -794,9 +799,14 @@ function handleH264Packet(arrayBuf) {
 
   let tsUs = tsMs * 1000;
   if (tsUs <= lastH264TsUs) {
-    tsUs = lastH264TsUs + 16667;
+    tsUs = lastH264TsUs + 8333;
   }
   lastH264TsUs = tsUs;
+  if (phoneH264RotMap.size > 64) {
+    const firstKey = phoneH264RotMap.keys().next().value;
+    if (firstKey !== undefined) phoneH264RotMap.delete(firstKey);
+  }
+  phoneH264RotMap.set(tsUs, phoneH264RotQuarter);
 
   try {
     dec.decode(

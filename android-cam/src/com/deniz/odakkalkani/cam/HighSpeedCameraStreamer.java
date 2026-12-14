@@ -24,6 +24,7 @@ import android.util.Size;
 import android.view.Surface;
 import android.view.TextureView;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
@@ -163,12 +164,15 @@ public class HighSpeedCameraStreamer {
             activeHighSpeed = false;
             activeFpsRange = null;
 
-            if (reqFps >= 50 && supportsConstrainedHs) {
+            int effectiveFps = reqWidth >= 3840 ? Math.min(reqFps, 30) : reqFps;
+            targetFps = effectiveFps;
+
+            if (effectiveFps >= 50 && supportsConstrainedHs) {
                 Size[] hsSizes = map.getHighSpeedVideoSizes();
                 Size hsSize = chooseBestSize(hsSizes, reqWidth, reqHeight);
                 if (hsSize != null) {
                     Range<Integer>[] hsRanges = map.getHighSpeedVideoFpsRangesFor(hsSize);
-                    Range<Integer> bestRange = chooseBestHighSpeedRange(hsRanges, reqFps);
+                    Range<Integer> bestRange = chooseBestHighSpeedRange(hsRanges, effectiveFps);
                     if (bestRange != null) {
                         width = hsSize.getWidth();
                         height = hsSize.getHeight();
@@ -189,13 +193,13 @@ public class HighSpeedCameraStreamer {
                     height = reqHeight;
                 }
                 Range<Integer>[] stdRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-                activeFpsRange = chooseBestStandardRange(stdRanges, reqFps);
+                activeFpsRange = chooseBestStandardRange(stdRanges, effectiveFps);
             }
 
             st.setDefaultBufferSize(width, height);
             previewSurface = new Surface(st);
 
-            initMediaCodec(width, height, reqFps, reqBitrateBps, activeFpsRange);
+            initMediaCodec(width, height, effectiveFps, reqBitrateBps, activeFpsRange);
 
             manager.openCamera(cameraId, new CameraDevice.StateCallback() {
                 @Override
@@ -245,14 +249,17 @@ public class HighSpeedCameraStreamer {
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
-        fmt.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel42);
+        fmt.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel51);
         fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+        fmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
         fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
         if (Build.VERSION.SDK_INT >= 29) {
             fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            fmt.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) fps);
+            fmt.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
         }
         int opRate = fpsRange != null ? Math.max(fps, fpsRange.getUpper()) : fps;
         fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate);
@@ -265,9 +272,14 @@ public class HighSpeedCameraStreamer {
             noProfileFmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             noProfileFmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
             noProfileFmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-            noProfileFmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            noProfileFmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            noProfileFmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+            noProfileFmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+            noProfileFmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
             if (Build.VERSION.SDK_INT >= 29) {
                 noProfileFmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+                noProfileFmt.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) fps);
+                noProfileFmt.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
             }
             try {
                 codec.reset();
@@ -277,7 +289,7 @@ public class HighSpeedCameraStreamer {
                 fallback.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
                 fallback.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
                 fallback.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-                fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
                 codec.reset();
                 codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             }
@@ -399,6 +411,7 @@ public class HighSpeedCameraStreamer {
 
     private void drainEncoderLoop() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        ByteArrayOutputStream partialFrameBuf = new ByteArrayOutputStream();
         long startBaseUs = -1L;
         int framesInSec = 0;
         long fpsWindowStartMs = SystemClock.elapsedRealtime();
@@ -413,8 +426,23 @@ public class HighSpeedCameraStreamer {
                     if (buf != null && info.size > 0) {
                         buf.position(info.offset);
                         buf.limit(info.offset + info.size);
-                        byte[] data = new byte[info.size];
-                        buf.get(data);
+                        byte[] chunk = new byte[info.size];
+                        buf.get(chunk);
+
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_PARTIAL_FRAME) != 0) {
+                            partialFrameBuf.write(chunk);
+                            c.releaseOutputBuffer(outIndex, false);
+                            continue;
+                        }
+
+                        byte[] data;
+                        if (partialFrameBuf.size() > 0) {
+                            partialFrameBuf.write(chunk);
+                            data = partialFrameBuf.toByteArray();
+                            partialFrameBuf.reset();
+                        } else {
+                            data = chunk;
+                        }
 
                         if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                             cachedCodecConfig = data;
@@ -454,12 +482,15 @@ public class HighSpeedCameraStreamer {
                                 callback.onH264Packet(packet, isKey, measuredFps);
                             }
                         }
+                    } else if ((info.flags & MediaCodec.BUFFER_FLAG_PARTIAL_FRAME) == 0 && partialFrameBuf.size() > 0) {
+                        partialFrameBuf.reset();
                     }
                     c.releaseOutputBuffer(outIndex, false);
                 }
             } catch (IllegalStateException e) {
                 break;
             } catch (Exception ignored) {
+                partialFrameBuf.reset();
                 if (!running) break;
             }
         }
@@ -603,6 +634,49 @@ public class HighSpeedCameraStreamer {
         return bestLe != null ? bestLe : smallest;
     }
 
+    public static int queryMaxHighSpeedFps(Context ctx, boolean frontCamera) {
+        try {
+            CameraManager manager = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+            String cameraId = selectCameraId(manager, frontCamera);
+            if (cameraId == null) return 30;
+            CameraCharacteristics chars = manager.getCameraCharacteristics(cameraId);
+            if (!hasConstrainedHighSpeedCapability(chars)) return 30;
+            StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            if (map == null) return 30;
+            int maxFps = 30;
+            Range<Integer>[] ranges = map.getHighSpeedVideoFpsRanges();
+            if (ranges != null) {
+                for (Range<Integer> r : ranges) {
+                    if (r.getUpper() > maxFps) {
+                        maxFps = r.getUpper();
+                    }
+                }
+            }
+            return maxFps;
+        } catch (Exception ignored) {
+            return 30;
+        }
+    }
+
+    public static boolean supportsResolution(Context ctx, boolean frontCamera, int w, int h) {
+        try {
+            CameraManager manager = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
+            String cameraId = selectCameraId(manager, frontCamera);
+            if (cameraId == null) return false;
+            CameraCharacteristics chars = manager.getCameraCharacteristics(cameraId);
+            StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            if (map == null) return false;
+            Size[] sizes = map.getOutputSizes(SurfaceTexture.class);
+            if (sizes == null) return false;
+            for (Size s : sizes) {
+                if (s.getWidth() == w && s.getHeight() == h) return true;
+            }
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static Range<Integer> chooseBestHighSpeedRange(Range<Integer>[] ranges, int reqFps) {
         if (ranges == null || ranges.length == 0) return null;
         Range<Integer> best = null;
@@ -611,12 +685,20 @@ public class HighSpeedCameraStreamer {
             int lo = r.getLower();
             int hi = r.getUpper();
             int score;
-            if (lo == reqFps && hi == reqFps) score = 100;
-            else if (lo == reqFps && hi > reqFps) score = 95;
-            else if (lo < reqFps && hi == reqFps) score = 85;
-            else if (lo >= 30 && hi >= reqFps) score = 75;
-            else if (hi >= 60) score = 60;
-            else score = 10;
+            if (reqFps >= 120) {
+                if (lo >= 120 && hi >= 120) score = 100;
+                else if (lo >= 60 && hi >= 120) score = 95;
+                else if (lo >= 30 && hi >= 120) score = 85;
+                else if (hi >= 120) score = 75;
+                else score = hi;
+            } else {
+                if (lo == reqFps && hi == reqFps) score = 100;
+                else if (lo == reqFps && hi > reqFps) score = 95;
+                else if (lo < reqFps && hi == reqFps) score = 85;
+                else if (lo >= 30 && hi >= reqFps) score = 75;
+                else if (hi >= 60) score = 60;
+                else score = 10;
+            }
             if (score > bestScore) {
                 bestScore = score;
                 best = r;

@@ -36,7 +36,7 @@ public class SimpleWsClient {
         void onFrameDropped();
     }
 
-    private static final int MAX_VIDEO_QUEUE = 30;
+    private static final int MAX_VIDEO_QUEUE = 45;
 
     private static final class QueuedFrame {
         final int opcode;
