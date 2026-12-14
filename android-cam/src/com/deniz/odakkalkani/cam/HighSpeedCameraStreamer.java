@@ -246,6 +246,10 @@ public class HighSpeedCameraStreamer {
         fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        fmt.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+        fmt.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel42);
+        fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+        fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
         fmt.setInteger(MediaFormat.KEY_PRIORITY, 0);
         if (Build.VERSION.SDK_INT >= 29) {
             fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
@@ -257,13 +261,26 @@ public class HighSpeedCameraStreamer {
         try {
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         } catch (Exception strictEx) {
-            MediaFormat fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
-            fallback.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            fallback.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-            fallback.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-            fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-            codec.reset();
-            codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            MediaFormat noProfileFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
+            noProfileFmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            noProfileFmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+            noProfileFmt.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+            noProfileFmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            if (Build.VERSION.SDK_INT >= 29) {
+                noProfileFmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            }
+            try {
+                codec.reset();
+                codec.configure(noProfileFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            } catch (Exception secondEx) {
+                MediaFormat fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
+                fallback.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                fallback.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+                fallback.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+                fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                codec.reset();
+                codec.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            }
         }
 
         encoderSurface = codec.createInputSurface();
@@ -404,7 +421,7 @@ public class HighSpeedCameraStreamer {
                         } else {
                             boolean isKey = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
                             byte[] payload = data;
-                            if (isKey && cachedCodecConfig != null && !containsSps(data)) {
+                            if (isKey && cachedCodecConfig != null && (!containsNalType(data, 7) || !containsNalType(data, 8))) {
                                 payload = new byte[cachedCodecConfig.length + data.length];
                                 System.arraycopy(cachedCodecConfig, 0, payload, 0, cachedCodecConfig.length);
                                 System.arraycopy(data, 0, payload, cachedCodecConfig.length, data.length);
@@ -488,7 +505,7 @@ public class HighSpeedCameraStreamer {
         return out;
     }
 
-    private static boolean containsSps(byte[] buf) {
+    private static boolean containsNalType(byte[] buf, int targetType) {
         for (int i = 0; i <= buf.length - 5; i++) {
             if (buf[i] == 0 && buf[i + 1] == 0) {
                 int startLen = 0;
@@ -496,7 +513,7 @@ public class HighSpeedCameraStreamer {
                 else if (buf[i + 2] == 0 && buf[i + 3] == 1) startLen = 4;
                 if (startLen > 0 && i + startLen < buf.length) {
                     int nalType = buf[i + startLen] & 0x1F;
-                    if (nalType == 7) return true;
+                    if (nalType == targetType) return true;
                 }
             }
         }

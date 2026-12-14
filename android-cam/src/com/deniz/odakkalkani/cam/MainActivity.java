@@ -94,6 +94,10 @@ public class MainActivity extends Activity {
                     resChip.setText(width + "x" + height + tag);
                     updateRotationQuarter();
                     configurePreviewTransform(previewView.getWidth(), previewView.getHeight(), width, height, sensorOrientation);
+                    SimpleWsClient client = wsClient;
+                    if (client != null && client.isConnected()) {
+                        sendHelloAndKeyFrame(client);
+                    }
                     hintText.setText(
                         highSpeedMode
                             ? "60 FPS donanım modu aktif — telefon sabitlenebilir."
@@ -449,18 +453,7 @@ public class MainActivity extends Activity {
                 mainHandler.post(() -> {
                     if (!streaming || wsClient == null) return;
                     setStatus(R.drawable.dot_live, "Canlı Yayın (H.264)");
-                    try {
-                        JSONObject hello = new JSONObject();
-                        hello.put("type", "hello");
-                        hello.put("device", Build.MODEL + " (APK)");
-                        hello.put("transport", "h264");
-                        hello.put("width", streamer.getWidth());
-                        hello.put("height", streamer.getHeight());
-                        wsClient.sendText(hello.toString());
-                    } catch (Exception ignored) {}
-                    if (streamer != null) {
-                        streamer.requestKeyFrame();
-                    }
+                    sendHelloAndKeyFrame(wsClient);
                 });
             }
 
@@ -514,6 +507,20 @@ public class MainActivity extends Activity {
         client.connect();
     }
 
+    private void sendHelloAndKeyFrame(SimpleWsClient client) {
+        if (client == null || !client.isConnected() || streamer == null) return;
+        try {
+            JSONObject hello = new JSONObject();
+            hello.put("type", "hello");
+            hello.put("device", Build.MODEL + " (APK)");
+            hello.put("transport", "h264");
+            hello.put("width", streamer.getWidth());
+            hello.put("height", streamer.getHeight());
+            client.sendText(hello.toString());
+        } catch (Exception ignored) {}
+        streamer.requestKeyFrame();
+    }
+
     private void updateRotationQuarter() {
         if (streamer == null) return;
         int sel = rotationSpinner.getSelectedItemPosition();
@@ -524,9 +531,9 @@ public class MainActivity extends Activity {
         int sensorOri = streamer.getSensorOrientation();
         int cwDeg;
         if (streamer.isFrontFacing()) {
-            cwDeg = (sensorOri + deviceOrientationDeg) % 360;
-        } else {
             cwDeg = (sensorOri - deviceOrientationDeg + 360) % 360;
+        } else {
+            cwDeg = (sensorOri + deviceOrientationDeg) % 360;
         }
         streamer.setRotationQuarter((cwDeg / 90) & 3);
     }

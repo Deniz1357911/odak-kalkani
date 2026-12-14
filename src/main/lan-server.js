@@ -462,10 +462,33 @@ class LanServer {
 
         // Relay binary H.264 or JPEG frame directly to desktop renderer clients
         const maxClientBuffer = isH264Packet ? 8 * 1024 * 1024 : 6 * 1024 * 1024;
+        const isH264Key = isH264Packet && (data[4] & 1) !== 0;
+        let requestedKeyRecovery = false;
         for (const client of this.desktopClients) {
-          if (client.readyState === WebSocket.OPEN && client.bufferedAmount < maxClientBuffer) {
-            client.send(data, { binary: true });
+          if (client.readyState !== WebSocket.OPEN) continue;
+          if (client.bufferedAmount >= maxClientBuffer) {
+            if (isH264Packet) {
+              client._waitH264Key = true;
+              if (!requestedKeyRecovery) {
+                const nowMs = Date.now();
+                if (nowMs - (this._lastKeyReqSentAt || 0) >= 1000) {
+                  this._lastKeyReqSentAt = nowMs;
+                  requestedKeyRecovery = true;
+                  for (const pcWs of this.phoneClients) {
+                    if (pcWs.readyState === WebSocket.OPEN) {
+                      pcWs.send(JSON.stringify({ type: 'h264-request-keyframe' }));
+                    }
+                  }
+                }
+              }
+            }
+            continue;
           }
+          if (isH264Packet && client._waitH264Key) {
+            if (!isH264Key) continue;
+            client._waitH264Key = false;
+          }
+          client.send(data, { binary: true });
         }
       });
 

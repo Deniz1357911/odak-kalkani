@@ -168,6 +168,7 @@ let jpegDecoding = false;
 let phoneH264Decoder = null;
 let phoneH264Active = false;
 let phoneH264WaitingKey = true;
+let phoneH264NeedsReset = false;
 let phoneH264Codec = '';
 let phoneH264RotQuarter = 0;
 let lastH264KeyReqAt = 0;
@@ -654,6 +655,7 @@ function cleanupPhoneRtc() {
 function cleanupPhoneH264() {
   phoneH264Active = false;
   phoneH264WaitingKey = true;
+  phoneH264NeedsReset = false;
   phoneH264Codec = '';
   lastH264TsUs = -1;
   if (phoneH264Decoder) {
@@ -754,6 +756,13 @@ function handleH264Packet(arrayBuf) {
 
   if (isKey) {
     const codec = parseAvcCodecFromAnnexB(nalData);
+    if (phoneH264NeedsReset && dec.state === 'configured') {
+      try {
+        dec.reset();
+      } catch (_) {}
+      phoneH264Codec = '';
+      phoneH264NeedsReset = false;
+    }
     if (dec.state !== 'configured' || phoneH264Codec !== codec) {
       try {
         dec.configure({
@@ -776,8 +785,9 @@ function handleH264Packet(arrayBuf) {
     return;
   }
 
-  if (dec.decodeQueueSize > 3 && !isKey) {
+  if (dec.decodeQueueSize > 15 && !isKey) {
     phoneH264WaitingKey = true;
+    phoneH264NeedsReset = true;
     requestH264Keyframe();
     return;
   }
@@ -798,9 +808,11 @@ function handleH264Packet(arrayBuf) {
     );
     if (isKey) {
       phoneH264WaitingKey = false;
+      phoneH264NeedsReset = false;
     }
   } catch (_) {
     phoneH264WaitingKey = true;
+    phoneH264NeedsReset = true;
     requestH264Keyframe();
   }
 }

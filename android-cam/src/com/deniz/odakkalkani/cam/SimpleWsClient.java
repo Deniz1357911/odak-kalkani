@@ -36,7 +36,7 @@ public class SimpleWsClient {
         void onFrameDropped();
     }
 
-    private static final int MAX_VIDEO_QUEUE = 6;
+    private static final int MAX_VIDEO_QUEUE = 30;
 
     private static final class QueuedFrame {
         final int opcode;
@@ -57,6 +57,7 @@ public class SimpleWsClient {
     private final SecureRandom random = new SecureRandom();
     private final ArrayDeque<QueuedFrame> sendQueue = new ArrayDeque<>();
     private final Object queueLock = new Object();
+    private boolean dropUntilKeyFrame = false;
 
     private volatile boolean running = true;
     private volatile boolean connected = false;
@@ -99,35 +100,24 @@ public class SimpleWsClient {
                 for (QueuedFrame q : sendQueue) {
                     if (q.isVideo) videoCount++;
                 }
-                if (videoCount >= MAX_VIDEO_QUEUE) {
-                    if (frame.isKeyFrame) {
+                if (frame.isKeyFrame) {
+                    if (videoCount >= MAX_VIDEO_QUEUE) {
                         Iterator<QueuedFrame> it = sendQueue.iterator();
                         while (it.hasNext()) {
-                            QueuedFrame q = it.next();
-                            if (q.isVideo && !q.isKeyFrame) {
+                            if (it.next().isVideo) {
                                 it.remove();
                             }
-                        }
-                    } else {
-                        Iterator<QueuedFrame> it = sendQueue.iterator();
-                        boolean removedDelta = false;
-                        while (it.hasNext()) {
-                            QueuedFrame q = it.next();
-                            if (q.isVideo && !q.isKeyFrame) {
-                                it.remove();
-                                removedDelta = true;
-                                break;
-                            }
-                        }
-                        if (!removedDelta) {
-                            dropped = true;
                         }
                     }
-                    if (!dropped) {
+                    dropUntilKeyFrame = false;
+                    sendQueue.addLast(frame);
+                } else {
+                    if (dropUntilKeyFrame || videoCount >= MAX_VIDEO_QUEUE) {
+                        dropUntilKeyFrame = true;
+                        dropped = true;
+                    } else {
                         sendQueue.addLast(frame);
                     }
-                } else {
-                    sendQueue.addLast(frame);
                 }
             } else {
                 sendQueue.addLast(frame);
@@ -143,6 +133,7 @@ public class SimpleWsClient {
         running = false;
         connected = false;
         synchronized (queueLock) {
+            dropUntilKeyFrame = false;
             sendQueue.clear();
             queueLock.notifyAll();
         }
