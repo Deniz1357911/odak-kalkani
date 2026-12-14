@@ -88,12 +88,12 @@ export const POSTURE_PROFILES = {
   hybrid: {
     id: 'hybrid',
     label: 'Hibrit (Ekran + Defter)',
-    maxYaw: 32,
-    minPitch: -55,
-    maxPitch: 24,
-    calibratedMaxYaw: 26,
-    calibratedMinPitch: -48,
-    calibratedMaxPitch: 20
+    maxYaw: 38,
+    minPitch: -60,
+    maxPitch: 28,
+    calibratedMaxYaw: 34,
+    calibratedMinPitch: -52,
+    calibratedMaxPitch: 34
   },
   desk: {
     id: 'desk',
@@ -153,6 +153,8 @@ export const DEFAULT_SETTINGS = {
   lookAwayGraceSec: 3.0,
   sleepGraceSec: 6.0,
   recoverySec: 0.8,
+  gazeScreenTarget: null,
+  gazeBookTarget: null,
   confidenceThreshold: 0.45,
   alarmSound: 'siren', // 'siren' | 'beep' | 'classic' | 'custom'
   alarmVolume: 0.85,
@@ -588,6 +590,235 @@ export function buildForbiddenLabelMap(
   return map;
 }
 
+export function extractEyeGazeVector(blendshapes) {
+  if (!blendshapes || typeof blendshapes !== 'object') return null;
+  const outL = Number(blendshapes.eyeLookOutLeft ?? 0);
+  const inL = Number(blendshapes.eyeLookInLeft ?? 0);
+  const outR = Number(blendshapes.eyeLookOutRight ?? 0);
+  const inR = Number(blendshapes.eyeLookInRight ?? 0);
+  const upL = Number(blendshapes.eyeLookUpLeft ?? 0);
+  const upR = Number(blendshapes.eyeLookUpRight ?? 0);
+  const downL = Number(blendshapes.eyeLookDownLeft ?? 0);
+  const downR = Number(blendshapes.eyeLookDownRight ?? 0);
+
+  // Positive eyeH = looking right from camera view, negative = left; eyeV positive = up
+  const lookRight = (inL + outR) / 2;
+  const lookLeft = (outL + inR) / 2;
+  const eyeH = Number(Math.max(-1, Math.min(1, lookRight - lookLeft)).toFixed(3));
+  const eyeV = Number(Math.max(-1, Math.min(1, (upL + upR) / 2 - (downL + downR) / 2)).toFixed(3));
+  return { eyeH, eyeV };
+}
+
+function normalizedTargetDist(yaw, pitch, target, tolYaw, tolPitch) {
+  const dyaw = (yaw - Number(target.yaw || 0)) / tolYaw;
+  const dpitch = (pitch - Number(target.pitch || 0)) / tolPitch;
+  return Math.hypot(dyaw, dpitch);
+}
+
+function segmentCorridorInfo(yaw, pitch, screenTarget, bookTarget, tolYaw, tolPitch) {
+  const ax = Number(screenTarget.yaw || 0);
+  const ay = Number(screenTarget.pitch || 0);
+  const bx = Number(bookTarget.yaw || 0);
+  const by = Number(bookTarget.pitch || 0);
+  const dx = (bx - ax) / tolYaw;
+  const dy = (by - ay) / tolPitch;
+  const len2 = dx * dx + dy * dy;
+  const px = (yaw - ax) / tolYaw;
+  const py = (pitch - ay) / tolPitch;
+  const t = len2 > 0 ? Math.max(0, Math.min(1, (px * dx + py * dy) / len2)) : 0;
+  const dist = Math.hypot(px - t * dx, py - t * dy);
+  return { dist, t };
+}
+
+function isTargetAllowed(target, postureProfile) {
+  if (postureProfile === 'desk') return target === 'book';
+  if (postureProfile === 'screen') return target === 'screen';
+  return target === 'screen' || target === 'book';
+}
+
+function getDisallowedReason(target, postureProfile) {
+  if (target === 'screen' && postureProfile === 'desk') {
+    return 'DEFTER MODU: Ekrana değil kitaba odaklan!';
+  }
+  if (target === 'book' && postureProfile === 'screen') {
+    return 'EKRAN MODU: Bilgisayar ekranına odaklan!';
+  }
+  return 'DERSTEN KOPTUN! KİTAP/EKRANA ODAKLAN';
+}
+
+export function classifyGazeTarget({
+  headPose,
+  blendshapes = null,
+  faceSource = 'face_mesh',
+  postureProfile = 'hybrid',
+  screenTarget = null,
+  bookTarget = null,
+  baseYaw = 0,
+  basePitch = 0,
+  hasCalibration = false
+} = {}) {
+  if (!headPose || typeof headPose.yaw !== 'number' || typeof headPose.pitch !== 'number') {
+    return {
+      target: 'unknown',
+      labelTr: 'Algılanmadı',
+      allowed: true,
+      reason: null,
+      eyeDrift: false,
+      calibratedMatch: false
+    };
+  }
+
+  const isPoseProfile = faceSource === 'pose_profile';
+  const profile = POSTURE_PROFILES[postureProfile] || POSTURE_PROFILES.hybrid;
+  const hasNamedTargets = Boolean(screenTarget || bookTarget);
+  const eyeVec = !isPoseProfile ? extractEyeGazeVector(blendshapes) : null;
+
+  if (hasNamedTargets) {
+    const yaw = headPose.yaw;
+    const pitch = headPose.pitch;
+    const scrTolYaw = 30 + (isPoseProfile ? 12 : 0);
+    const scrTolPitch = 24 + (isPoseProfile ? 8 : 0);
+    const bookTolYaw = 30 + (isPoseProfile ? 12 : 0);
+    const bookTolPitch = 26 + (isPoseProfile ? 8 : 0);
+
+    const dScreen = screenTarget
+      ? normalizedTargetDist(yaw, pitch, screenTarget, scrTolYaw, scrTolPitch)
+      : Infinity;
+    const dBook = bookTarget
+      ? normalizedTargetDist(yaw, pitch, bookTarget, bookTolYaw, bookTolPitch)
+      : Infinity;
+
+    let matchedTarget = null;
+    let matchedTargetRef = null;
+
+    if (dScreen <= 1.0 || dBook <= 1.0) {
+      if (dScreen <= dBook) {
+        matchedTarget = 'screen';
+        matchedTargetRef = screenTarget;
+      } else {
+        matchedTarget = 'book';
+        matchedTargetRef = bookTarget;
+      }
+    } else if (screenTarget && bookTarget) {
+      const cor = segmentCorridorInfo(yaw, pitch, screenTarget, bookTarget, 28, 22);
+      if (cor.dist <= 1.0) {
+        matchedTarget = cor.t < 0.5 ? 'screen' : 'book';
+        matchedTargetRef = cor.t < 0.5 ? screenTarget : bookTarget;
+      }
+    } else if (postureProfile === 'hybrid') {
+      if (
+        screenTarget &&
+        !bookTarget &&
+        pitch <= Number(screenTarget.pitch || 0) - 15 &&
+        pitch >= Number(screenTarget.pitch || 0) - 60 &&
+        Math.abs(yaw - Number(screenTarget.yaw || 0)) <= 38
+      ) {
+        matchedTarget = 'book';
+      } else if (
+        bookTarget &&
+        !screenTarget &&
+        pitch >= Number(bookTarget.pitch || 0) + 12 &&
+        pitch <= Number(bookTarget.pitch || 0) + 54 &&
+        Math.abs(yaw - Number(bookTarget.yaw || 0)) <= 42
+      ) {
+        matchedTarget = 'screen';
+      }
+    }
+
+    let eyeDrift = false;
+    if (matchedTarget && matchedTargetRef && eyeVec && typeof matchedTargetRef.eyeH === 'number') {
+      if (
+        Math.abs(eyeVec.eyeH - matchedTargetRef.eyeH) > 0.65 ||
+        Math.abs(eyeVec.eyeV - Number(matchedTargetRef.eyeV ?? 0)) > 0.75
+      ) {
+        eyeDrift = true;
+      }
+    }
+
+    if (matchedTarget && !eyeDrift) {
+      const allowed = isTargetAllowed(matchedTarget, postureProfile);
+      return {
+        target: matchedTarget,
+        labelTr: matchedTarget === 'screen' ? 'Ekran' : 'Kitap',
+        allowed,
+        reason: allowed ? null : getDisallowedReason(matchedTarget, postureProfile),
+        eyeDrift: false,
+        calibratedMatch: true
+      };
+    }
+
+    return {
+      target: 'outside',
+      labelTr: 'Dışarı',
+      allowed: false,
+      reason: 'DERSTEN KOPTUN! KİTAP/EKRANA ODAKLAN',
+      eyeDrift,
+      calibratedMatch: false
+    };
+  }
+
+  // Case B: Uncalibrated / single-point baseline calibration
+  const relYaw = Math.abs(headPose.yaw - baseYaw);
+  const relPitch = headPose.pitch - basePitch;
+  const limitYaw =
+    (hasCalibration ? profile.calibratedMaxYaw : profile.maxYaw) +
+    (isPoseProfile ? 12 : 0);
+  const limitMinPitch =
+    (hasCalibration ? profile.calibratedMinPitch : profile.minPitch) -
+    (isPoseProfile ? 8 : 0);
+  const limitMaxPitch =
+    (hasCalibration ? profile.calibratedMaxPitch : profile.maxPitch) +
+    (isPoseProfile ? 8 : 0);
+
+  const ignoreEyeUpForMonitorGlance =
+    postureProfile === 'hybrid' && headPose.pitch < -10;
+  const eyeDrift =
+    !isPoseProfile &&
+    Boolean(
+      blendshapes &&
+        ((Number(blendshapes.eyeLookOutLeft ?? 0) > 0.78 &&
+          Number(blendshapes.eyeLookInRight ?? 0) > 0.70) ||
+          (Number(blendshapes.eyeLookOutRight ?? 0) > 0.78 &&
+            Number(blendshapes.eyeLookInLeft ?? 0) > 0.70) ||
+          (!ignoreEyeUpForMonitorGlance &&
+            Number(blendshapes.eyeLookUpLeft ?? 0) > 0.80 &&
+            Number(blendshapes.eyeLookUpRight ?? 0) > 0.80))
+    );
+
+  const outOfBounds =
+    relYaw > limitYaw ||
+    relPitch < limitMinPitch ||
+    relPitch > limitMaxPitch ||
+    eyeDrift;
+
+  if (outOfBounds) {
+    return {
+      target: 'outside',
+      labelTr: 'Dışarı',
+      allowed: false,
+      reason: 'DERSTEN KOPTUN! KİTAP/EKRANA ODAKLAN',
+      eyeDrift,
+      calibratedMatch: false
+    };
+  }
+
+  let inferredTarget = 'screen';
+  if (postureProfile === 'desk') {
+    inferredTarget = 'book';
+  } else if (postureProfile === 'hybrid' && (relPitch <= -16 || headPose.pitch <= -18)) {
+    inferredTarget = 'book';
+  }
+
+  return {
+    target: inferredTarget,
+    labelTr: inferredTarget === 'book' ? 'Kitap' : 'Ekran',
+    allowed: true,
+    reason: null,
+    eyeDrift: false,
+    calibratedMatch: false
+  };
+}
+
 export class FocusSessionEvaluator {
   constructor(initialSettings = {}) {
     this.settings = this._mergeSettings(initialSettings);
@@ -599,9 +830,12 @@ export class FocusSessionEvaluator {
     this.baseEyeDist = null;
     this.baseHeadAboveShoulder = null;
     this.hasCalibration = false;
+    this.screenTarget = this.settings.gazeScreenTarget || null;
+    this.bookTarget = this.settings.gazeBookTarget || null;
     this.lastValidPose = null;
     this.lastValidFaceMetrics = null;
     this.lastValidPoseMetrics = null;
+    this.lastValidBlendshapes = null;
 
     this.focusedMs = 0;
     this.distractedMs = 0;
@@ -649,6 +883,12 @@ export class FocusSessionEvaluator {
 
   updateSettings(partial = {}) {
     this.settings = this._mergeSettings({ ...this.settings, ...partial });
+    if (Object.prototype.hasOwnProperty.call(partial || {}, 'gazeScreenTarget')) {
+      this.screenTarget = partial.gazeScreenTarget || null;
+    }
+    if (Object.prototype.hasOwnProperty.call(partial || {}, 'gazeBookTarget')) {
+      this.bookTarget = partial.gazeBookTarget || null;
+    }
   }
 
   start(nowMs = Date.now()) {
@@ -746,6 +986,69 @@ export class FocusSessionEvaluator {
     this.baseEyeDist = null;
     this.baseHeadAboveShoulder = null;
     this.hasCalibration = false;
+    this.screenTarget = null;
+    this.bookTarget = null;
+    this.settings.gazeScreenTarget = null;
+    this.settings.gazeBookTarget = null;
+  }
+
+  calibrateTarget(
+    kind,
+    pose = this.lastValidPose,
+    blendshapes = this.lastValidBlendshapes
+  ) {
+    if (!pose || typeof pose.yaw !== 'number' || typeof pose.pitch !== 'number') {
+      return null;
+    }
+    const eyeVec = extractEyeGazeVector(blendshapes);
+    const target = {
+      yaw: Number(pose.yaw),
+      pitch: Number(pose.pitch),
+      eyeH: eyeVec ? eyeVec.eyeH : 0,
+      eyeV: eyeVec ? eyeVec.eyeV : 0
+    };
+    if (kind === 'screen') {
+      this.screenTarget = target;
+      this.settings.gazeScreenTarget = target;
+    } else if (kind === 'book') {
+      this.bookTarget = target;
+      this.settings.gazeBookTarget = target;
+    } else {
+      return null;
+    }
+    this._lookAwayStartTs = null;
+    return target;
+  }
+
+  setGazeTargets(screenTarget = null, bookTarget = null) {
+    this.screenTarget = screenTarget || null;
+    this.bookTarget = bookTarget || null;
+    this.settings.gazeScreenTarget = this.screenTarget;
+    this.settings.gazeBookTarget = this.bookTarget;
+  }
+
+  classifyCurrentGaze(observation = {}) {
+    if (!observation || !observation.facePresent || !observation.headPose) {
+      return {
+        target: 'unknown',
+        labelTr: 'Algılanmadı',
+        allowed: true,
+        reason: null,
+        eyeDrift: false,
+        calibratedMatch: false
+      };
+    }
+    return classifyGazeTarget({
+      headPose: observation.headPose,
+      blendshapes: observation.blendshapes || null,
+      faceSource: observation.faceSource || 'face_mesh',
+      postureProfile: this.settings.postureProfile,
+      screenTarget: this.screenTarget,
+      bookTarget: this.bookTarget,
+      baseYaw: this.baseYaw,
+      basePitch: this.basePitch,
+      hasCalibration: this.hasCalibration
+    });
   }
 
   _resetDetectors() {
@@ -887,6 +1190,9 @@ export class FocusSessionEvaluator {
 
     if (facePresent && headPose) {
       this.lastValidPose = headPose;
+    }
+    if (facePresent && blendshapes) {
+      this.lastValidBlendshapes = blendshapes;
     }
     if (facePresent && faceMetrics && typeof faceMetrics.centerY === 'number') {
       this.lastValidFaceMetrics = faceMetrics;
@@ -1079,44 +1385,35 @@ export class FocusSessionEvaluator {
 
     // 4. Evaluate Looking Away ("DERSTEN KOPTUN! KİTAP/EKRANA ODAKLAN")
     let lookAwayTriggered = false;
-    const profile =
-      POSTURE_PROFILES[this.settings.postureProfile] || POSTURE_PROFILES.hybrid;
+    let lookAwayReason = 'DERSTEN KOPTUN! KİTAP/EKRANA ODAKLAN';
+    const gazeInfo =
+      facePresent && headPose
+        ? classifyGazeTarget({
+            headPose,
+            blendshapes,
+            faceSource,
+            postureProfile: this.settings.postureProfile,
+            screenTarget: this.screenTarget,
+            bookTarget: this.bookTarget,
+            baseYaw: this.baseYaw,
+            basePitch: this.basePitch,
+            hasCalibration: this.hasCalibration
+          })
+        : {
+            target: 'unknown',
+            labelTr: 'Algılanmadı',
+            allowed: true,
+            reason: null,
+            eyeDrift: false,
+            calibratedMatch: false
+          };
+
     if (facePresent && headPose) {
-      const isPoseProfile = faceSource === 'pose_profile';
-      const relYaw = Math.abs(headPose.yaw - this.baseYaw);
-      const relPitch = headPose.pitch - this.basePitch;
-      const limitYaw =
-        (this.hasCalibration ? profile.calibratedMaxYaw : profile.maxYaw) +
-        (isPoseProfile ? 12 : 0);
-      const limitMinPitch =
-        (this.hasCalibration ? profile.calibratedMinPitch : profile.minPitch) -
-        (isPoseProfile ? 8 : 0);
-      const limitMaxPitch =
-        (this.hasCalibration ? profile.calibratedMaxPitch : profile.maxPitch) +
-        (isPoseProfile ? 8 : 0);
-
-      const eyeDrift =
-        !isPoseProfile &&
-        Boolean(
-          blendshapes &&
-            ((Number(blendshapes.eyeLookOutLeft ?? 0) > 0.78 &&
-              Number(blendshapes.eyeLookInRight ?? 0) > 0.70) ||
-              (Number(blendshapes.eyeLookOutRight ?? 0) > 0.78 &&
-                Number(blendshapes.eyeLookInLeft ?? 0) > 0.70) ||
-              (Number(blendshapes.eyeLookUpLeft ?? 0) > 0.80 &&
-                Number(blendshapes.eyeLookUpRight ?? 0) > 0.80))
-        );
-
-      const outOfBounds =
-        relYaw > limitYaw ||
-        relPitch < limitMinPitch ||
-        relPitch > limitMaxPitch ||
-        eyeDrift;
-
-      if (outOfBounds) {
+      if (!gazeInfo.allowed && gazeInfo.target !== 'unknown') {
         if (this._lookAwayStartTs == null) this._lookAwayStartTs = nowMs;
         if ((nowMs - this._lookAwayStartTs) / 1000 >= Number(this.settings.lookAwayGraceSec ?? 3.0)) {
           lookAwayTriggered = true;
+          lookAwayReason = gazeInfo.reason || lookAwayReason;
         }
       } else {
         this._lookAwayStartTs = null;
@@ -1234,7 +1531,7 @@ export class FocusSessionEvaluator {
       detectedCategory = 'drowsiness';
       immediateAlert = true; // sleepGraceSec already elapsed
     } else if (lookAwayTriggered) {
-      detectedReason = 'DERSTEN KOPTUN! KİTAP/EKRANA ODAKLAN';
+      detectedReason = lookAwayReason;
       detectedCategory = 'look_away';
       immediateAlert = true; // lookAwayGraceSec already elapsed
     } else if (externalAiAlert && externalAiAlert.active) {
@@ -1419,6 +1716,12 @@ export class FocusSessionEvaluator {
       distractionDurationSec,
       sleepProgress,
       sleepPostureDetected,
+      gaze: {
+        target: gazeInfo.target,
+        labelTr: gazeInfo.labelTr,
+        allowed: gazeInfo.allowed,
+        calibratedMatch: gazeInfo.calibratedMatch
+      },
       gentleNudge,
       sessionCompleted: false,
       summary: this.getSummary(nowMs)

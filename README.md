@@ -4,7 +4,7 @@ OdakKalkanı; bilgisayar kameranızdan, **USB kablo ile bağlı telefonunuzdan**
 
 ---
 
-## Öne Çıkan Özellikler (v1.4.0)
+## Öne Çıkan Özellikler (v1.4.1)
 
 - **Tek Tıkla Başlatma (`OdakKalkanı.exe`) & Tam Otomatik Hazırlık:**
   - Açılış ekranı yerel kamera sunucusunu başlatır; bilgisayarda **Ollama kurulu değilse otomatik olarak indirip sessizce kurar** (yönetici şifresi gerektirmez), ardından Ollama servisini ve GPU vizyon modelini (`qwen2.5vl:3b`) indirip uygulamayı açar. İstenirse açılışta **"Atla"** denerek doğrudan dahili MediaPipe AI ile devam edilebilir veya daha sonra Ayarlar'dan tek tıkla **"Ollama'yı İndir ve Kur"** butonundan kurulabilir.
@@ -71,7 +71,7 @@ Uygulamayı doğrudan kaynak koddan çalıştırmak veya kendiniz `.exe` derleme
    npm start
    ```
 
-Windows kurulum dosyası (`dist/OdakKalkani-Setup-1.4.0.exe`) ve taşınabilir `.exe` (`dist/win-unpacked/OdakKalkanı.exe`) üretmek için:
+Windows kurulum dosyası (`dist/OdakKalkani-Setup-1.4.1.exe`) ve taşınabilir `.exe` (`dist/win-unpacked/OdakKalkanı.exe`) üretmek için:
 
 ```bash
 npm run build:win

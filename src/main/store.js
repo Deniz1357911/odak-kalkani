@@ -30,6 +30,8 @@ const DEFAULT_SETTINGS = {
   lookAwayGraceSec: 3.0,
   sleepGraceSec: 6.0,
   recoverySec: 0.8,
+  gazeScreenTarget: null,
+  gazeBookTarget: null,
   confidenceThreshold: 0.45,
   alarmSound: 'siren',
   alarmVolume: 0.85,

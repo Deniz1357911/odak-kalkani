@@ -48,16 +48,23 @@
             <span class="hud-chip" id="fpsBadge">0 FPS</span>
             <span class="hud-chip" id="modelBadge">AI Yükleniyor...</span>
             <span class="hud-chip" id="focusScoreBadge">Odak: %100</span>
+            <span class="hud-chip" id="gazeHudBadge">Bakış: --</span>
             <span class="hud-chip" id="screenHudBadge">Ekran: Hazır</span>
           </div>
         </div>
 
         <div class="stage-toolbar">
           <div class="toolbar-left">
-            <button id="calibrateBtn" class="btn secondary small">
+            <button id="calibrateScreenBtn" class="btn secondary small" type="button">
+              Ekrana Bak (Kaydet)
+            </button>
+            <button id="calibrateBookBtn" class="btn secondary small" type="button">
+              Kitaba Bak (Kaydet)
+            </button>
+            <button id="calibrateBtn" class="btn secondary small" type="button">
               Mevcut Duruşumu Normal Say
             </button>
-            <button id="resetCalibrateBtn" class="btn ghost small">
+            <button id="resetCalibrateBtn" class="btn ghost small" type="button">
               Kalibrasyonu Sıfırla
             </button>
           </div>

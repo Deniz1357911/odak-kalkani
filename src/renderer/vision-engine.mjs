@@ -262,6 +262,8 @@ export class VisionEngine {
       let eyeLookInRight = 0;
       let eyeLookUpLeft = 0;
       let eyeLookUpRight = 0;
+      let eyeLookDownLeft = 0;
+      let eyeLookDownRight = 0;
       for (const c of bsCats) {
         if (c.categoryName === 'eyeBlinkLeft') eyeBlinkLeft = c.score;
         else if (c.categoryName === 'eyeBlinkRight') eyeBlinkRight = c.score;
@@ -271,6 +273,8 @@ export class VisionEngine {
         else if (c.categoryName === 'eyeLookInRight') eyeLookInRight = c.score;
         else if (c.categoryName === 'eyeLookUpLeft') eyeLookUpLeft = c.score;
         else if (c.categoryName === 'eyeLookUpRight') eyeLookUpRight = c.score;
+        else if (c.categoryName === 'eyeLookDownLeft') eyeLookDownLeft = c.score;
+        else if (c.categoryName === 'eyeLookDownRight') eyeLookDownRight = c.score;
       }
       blendshapes = {
         eyeBlinkLeft,
@@ -280,7 +284,9 @@ export class VisionEngine {
         eyeLookOutRight,
         eyeLookInRight,
         eyeLookUpLeft,
-        eyeLookUpRight
+        eyeLookUpRight,
+        eyeLookDownLeft,
+        eyeLookDownRight
       };
     }
 
@@ -717,7 +723,8 @@ export class VisionEngine {
     frameResult,
     isAlerting = false,
     categories = null,
-    postureProfile = 'hybrid'
+    postureProfile = 'hybrid',
+    gazeInfo = null
   ) {
     if (!ctx || !frameResult) return;
     ctx.save();
@@ -782,6 +789,41 @@ export class VisionEngine {
       ctx.fillRect(fx, tagY - 20, tagW + 12, 20);
       ctx.fillStyle = '#ffffff';
       ctx.fillText(faceTag, fx + 6, tagY - 5);
+
+      if (frameResult.headPose) {
+        const cx = fx + fw / 2;
+        const cy = fy + fh * 0.45;
+        const yawRad = (Number(frameResult.headPose.yaw || 0) * Math.PI) / 180;
+        const pitchRad = (Number(frameResult.headPose.pitch || 0) * Math.PI) / 180;
+        const arrowLen = Math.max(48, Math.min(110, Math.max(fw, fh) * 0.72));
+        const ex = cx + Math.sin(yawRad) * arrowLen;
+        const ey = cy - Math.sin(pitchRad) * arrowLen;
+        const arrowAllowed = gazeInfo ? gazeInfo.allowed !== false : !isAlerting;
+        const arrowColor = isAlerting
+          ? '#ef4444'
+          : arrowAllowed
+            ? '#22c55e'
+            : '#f59e0b';
+
+        ctx.save();
+        ctx.strokeStyle = arrowColor;
+        ctx.fillStyle = arrowColor;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+
+        const angle = Math.atan2(ey - cy, ex - cx);
+        const headLen = 10;
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - headLen * Math.cos(angle - Math.PI / 6), ey - headLen * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(ex - headLen * Math.cos(angle + Math.PI / 6), ey - headLen * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
     // Draw hands
@@ -799,8 +841,12 @@ export class VisionEngine {
     // Head pose HUD
     if (frameResult.headPose) {
       const { yaw, pitch } = frameResult.headPose;
-      const prefix = frameResult.faceSource === 'pose_profile' ? 'Yan Profil:' : 'Bakış Açısı:';
-      const hud = `${prefix} Yatay ${Math.round(yaw)}° | Dikey ${Math.round(pitch)}°`;
+      const prefix = frameResult.faceSource === 'pose_profile' ? 'Yan Profil:' : 'Bakış:';
+      const targetPart =
+        gazeInfo && gazeInfo.target && gazeInfo.target !== 'unknown'
+          ? ` ${gazeInfo.labelTr}${gazeInfo.calibratedMatch ? ' ✓' : ''} |`
+          : '';
+      const hud = `${prefix}${targetPart} Yatay ${Math.round(yaw)}° · Dikey ${Math.round(pitch)}°`;
       ctx.fillStyle = isAlerting ? 'rgba(185, 28, 28, 0.85)' : 'rgba(15, 23, 42, 0.78)';
       const tw = ctx.measureText(hud).width;
       ctx.fillRect(10, height - 32, tw + 16, 24);

@@ -26,8 +26,11 @@ const stageAlertText = document.getElementById('stageAlertText');
 const fpsBadge = document.getElementById('fpsBadge');
 const modelBadge = document.getElementById('modelBadge');
 const focusScoreBadge = document.getElementById('focusScoreBadge');
+const gazeHudBadge = document.getElementById('gazeHudBadge');
 const screenHudBadge = document.getElementById('screenHudBadge');
 
+const calibrateScreenBtn = document.getElementById('calibrateScreenBtn');
+const calibrateBookBtn = document.getElementById('calibrateBookBtn');
 const calibrateBtn = document.getElementById('calibrateBtn');
 const resetCalibrateBtn = document.getElementById('resetCalibrateBtn');
 const showAiOverlayToggle = document.getElementById('showAiOverlayToggle');
@@ -192,6 +195,7 @@ let isTestingAlarm = false;
 let testAlarmTimer = null;
 
 let lastFrameResult = null;
+let lastGazeInfo = null;
 let lastOllamaCheckAt = 0;
 let ollamaInFlight = false;
 let lastOllamaTask = 'screen';
@@ -301,6 +305,32 @@ function applySettingsToUi() {
   screenIntervalRange.value = scrInterval;
   screenIntervalVal.textContent = `${scrInterval} sn`;
   updateScreenModeStatusText();
+  updateGazeTargetButtonsUi();
+}
+
+function updateGazeTargetButtonsUi() {
+  if (calibrateScreenBtn) {
+    const hasScr = Boolean(settings.gazeScreenTarget);
+    calibrateScreenBtn.textContent = hasScr ? 'Ekran Kayıtlı ✓' : 'Ekrana Bak (Kaydet)';
+    calibrateScreenBtn.classList.toggle('calibrated', hasScr);
+  }
+  if (calibrateBookBtn) {
+    const hasBook = Boolean(settings.gazeBookTarget);
+    calibrateBookBtn.textContent = hasBook ? 'Kitap Kayıtlı ✓' : 'Kitaba Bak (Kaydet)';
+    calibrateBookBtn.classList.toggle('calibrated', hasBook);
+  }
+}
+
+function updateGazeHudUi(gazeInfo) {
+  if (!gazeHudBadge) return;
+  if (!gazeInfo || gazeInfo.target === 'unknown') {
+    gazeHudBadge.textContent = 'Bakış: --';
+    gazeHudBadge.className = 'hud-chip';
+    return;
+  }
+  const suffix = gazeInfo.calibratedMatch ? ' ✓' : '';
+  gazeHudBadge.textContent = `Bakış: ${gazeInfo.labelTr}${suffix}`;
+  gazeHudBadge.className = gazeInfo.allowed ? 'hud-chip focus' : 'hud-chip alert';
 }
 
 function updateScreenModeStatusText() {
@@ -1391,7 +1421,8 @@ function renderPreviewLoop() {
         lastFrameResult,
         evaluator.state === SESSION_STATES.ALERT,
         settings.categories,
-        settings.postureProfile
+        settings.postureProfile,
+        lastGazeInfo
       );
     }
 
@@ -1447,6 +1478,8 @@ async function runDetectionTick() {
               screenAlert: activeScreenAlert
             };
         const evalRes = evaluator.evaluateFrame(observation);
+        lastGazeInfo = evalRes.gaze || null;
+        updateGazeHudUi(lastGazeInfo);
         if (evalRes.sessionCompleted) {
           finishSession(true);
         } else {
@@ -1462,12 +1495,17 @@ async function runDetectionTick() {
         if (frameResult.facePresent && frameResult.headPose) {
           evaluator.lastValidPose = frameResult.headPose;
         }
+        if (frameResult.facePresent && frameResult.blendshapes) {
+          evaluator.lastValidBlendshapes = frameResult.blendshapes;
+        }
         if (frameResult.facePresent && frameResult.faceMetrics) {
           evaluator.lastValidFaceMetrics = frameResult.faceMetrics;
         }
         if (frameResult.poseMetrics) {
           evaluator.lastValidPoseMetrics = frameResult.poseMetrics;
         }
+        lastGazeInfo = evaluator.classifyCurrentGaze(frameResult);
+        updateGazeHudUi(lastGazeInfo);
       }
     } catch (err) {
       console.warn('Kare işleme hatası:', err);
@@ -1523,6 +1561,8 @@ function bindEvents() {
     }
     if (
       !evaluator.hasCalibration &&
+      !evaluator.screenTarget &&
+      !evaluator.bookTarget &&
       lastFrameResult?.facePresent &&
       lastFrameResult?.headPose &&
       (lastFrameResult.faceSource === 'pose_profile' ||
@@ -1573,6 +1613,34 @@ function bindEvents() {
   stopBtn.addEventListener('click', () => finishSession(false));
 
   // Calibration
+  calibrateScreenBtn.addEventListener('click', async () => {
+    const pose = lastFrameResult?.headPose || evaluator.lastValidPose;
+    const bs = lastFrameResult?.blendshapes || evaluator.lastValidBlendshapes;
+    const saved = evaluator.calibrateTarget('screen', pose, bs);
+    if (saved) {
+      await savePartialSettings({ gazeScreenTarget: saved });
+      updateGazeTargetButtonsUi();
+      calibrateScreenBtn.textContent = 'Ekran Açısı Kaydedildi ✓';
+    } else {
+      calibrateScreenBtn.textContent = 'Yüz Algılanamadı!';
+    }
+    setTimeout(updateGazeTargetButtonsUi, 1800);
+  });
+
+  calibrateBookBtn.addEventListener('click', async () => {
+    const pose = lastFrameResult?.headPose || evaluator.lastValidPose;
+    const bs = lastFrameResult?.blendshapes || evaluator.lastValidBlendshapes;
+    const saved = evaluator.calibrateTarget('book', pose, bs);
+    if (saved) {
+      await savePartialSettings({ gazeBookTarget: saved });
+      updateGazeTargetButtonsUi();
+      calibrateBookBtn.textContent = 'Kitap Açısı Kaydedildi ✓';
+    } else {
+      calibrateBookBtn.textContent = 'Yüz Algılanamadı!';
+    }
+    setTimeout(updateGazeTargetButtonsUi, 1800);
+  });
+
   calibrateBtn.addEventListener('click', () => {
     const ok = evaluator.calibrate(
       lastFrameResult?.headPose || evaluator.lastValidPose,
@@ -1585,8 +1653,10 @@ function bindEvents() {
     }, 1800);
   });
 
-  resetCalibrateBtn.addEventListener('click', () => {
+  resetCalibrateBtn.addEventListener('click', async () => {
     evaluator.resetCalibration();
+    await savePartialSettings({ gazeScreenTarget: null, gazeBookTarget: null });
+    updateGazeTargetButtonsUi();
     resetCalibrateBtn.textContent = 'Sıfırlandı ✓';
     setTimeout(() => {
       resetCalibrateBtn.textContent = 'Kalibrasyonu Sıfırla';

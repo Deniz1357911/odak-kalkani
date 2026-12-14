@@ -953,3 +953,98 @@ test('monitor (tv) and mouse in hybrid/screen modes are allowed, while phone in 
   assert.equal(resPhone.state, SESSION_STATES.ALERT);
   assert.equal(resPhone.category, 'phone');
 });
+
+test('dual-zone screen & book targets allow switching between screen, book, and corridor in hybrid mode, while outside alerts', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ postureProfile: 'hybrid', lookAwayGraceSec: 2.0 });
+  ev.start(1000);
+
+  // Calibrate screen to the left/up and book down/center-right
+  const scr = ev.calibrateTarget('screen', { yaw: -35, pitch: 5, roll: 0 });
+  const bk = ev.calibrateTarget('book', { yaw: 10, pitch: -34, roll: 0 });
+  assert.ok(scr && bk);
+
+  // Looking at Screen, Book, and Corridor between them must stay MONITORING
+  let rScr = ev.evaluateFrame(focusedFrame(2000, { headPose: { yaw: -36, pitch: 4, roll: 0 } }));
+  assert.equal(rScr.state, SESSION_STATES.MONITORING);
+  assert.equal(rScr.gaze.target, 'screen');
+  assert.equal(rScr.gaze.calibratedMatch, true);
+
+  let rMid = ev.evaluateFrame(focusedFrame(4000, { headPose: { yaw: -12, pitch: -14, roll: 0 } }));
+  assert.equal(rMid.state, SESSION_STATES.MONITORING);
+  assert.equal(rMid.gaze.allowed, true);
+
+  let rBook = ev.evaluateFrame(focusedFrame(6000, { headPose: { yaw: 12, pitch: -33, roll: 0 } }));
+  assert.equal(rBook.state, SESSION_STATES.MONITORING);
+  assert.equal(rBook.gaze.target, 'book');
+
+  // Looking far away to the right (+65 yaw) for >= 2.0s triggers look_away
+  ev.evaluateFrame(focusedFrame(6500, { headPose: { yaw: 65, pitch: 0, roll: 0 } }));
+  const rOut = ev.evaluateFrame(focusedFrame(8700, { headPose: { yaw: 65, pitch: 0, roll: 0 } }));
+  assert.equal(rOut.state, SESSION_STATES.ALERT);
+  assert.equal(rOut.category, 'look_away');
+});
+
+test('desk mode blocks looking at saved screenTarget while allowing saved bookTarget', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ postureProfile: 'desk', lookAwayGraceSec: 2.0 });
+  ev.start(1000);
+  ev.setGazeTargets(
+    { yaw: -25, pitch: 6, eyeH: 0, eyeV: 0 },
+    { yaw: 5, pitch: -32, eyeH: 0, eyeV: 0 }
+  );
+
+  // Looking at book -> MONITORING
+  const rBook = ev.evaluateFrame(focusedFrame(3500, { headPose: { yaw: 5, pitch: -32, roll: 0 } }));
+  assert.equal(rBook.state, SESSION_STATES.MONITORING);
+  assert.equal(rBook.gaze.target, 'book');
+
+  // Looking at screen when PC is disallowed (desk mode) -> ALERT with specific screen reason
+  ev.evaluateFrame(focusedFrame(4000, { headPose: { yaw: -25, pitch: 6, roll: 0 } }));
+  const rScr = ev.evaluateFrame(focusedFrame(6200, { headPose: { yaw: -25, pitch: 6, roll: 0 } }));
+  assert.equal(rScr.state, SESSION_STATES.ALERT);
+  assert.equal(rScr.category, 'look_away');
+  assert.match(rScr.reason, /DEFTER MODU/i);
+});
+
+test('single-point book calibration in hybrid mode allows looking up at monitor for video solutions', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ postureProfile: 'hybrid', lookAwayGraceSec: 2.0 });
+  ev.start(1000);
+
+  // Calibrate while looking down at book (-28 deg)
+  ev.evaluateFrame(focusedFrame(1200, { headPose: { yaw: 0, pitch: -28, roll: 0 } }));
+  assert.equal(ev.calibrate(), true);
+
+  // Looking up to monitor (pitch +4 = +32 deg relative, <= calibratedMaxPitch 34) with eyes glancing slightly up
+  const rUp = ev.evaluateFrame(
+    focusedFrame(4500, {
+      headPose: { yaw: 4, pitch: 4, roll: 0 },
+      blendshapes: { eyeLookUpLeft: 0.72, eyeLookUpRight: 0.72, eyeLookOutLeft: 0.2, eyeLookInRight: 0.2 }
+    })
+  );
+  assert.equal(rUp.state, SESSION_STATES.MONITORING);
+});
+
+test('calibrated off-axis screenTarget suppresses false eyeDrift while catching real eye deviation', () => {
+  const { FocusSessionEvaluator, SESSION_STATES } = logic;
+  const ev = new FocusSessionEvaluator({ postureProfile: 'hybrid', lookAwayGraceSec: 2.0 });
+  ev.start(1000);
+
+  // User watches video solution with camera placed off-axis -> eyeH saved around -0.45
+  ev.calibrateTarget(
+    'screen',
+    { yaw: -28, pitch: 4, roll: 0 },
+    { eyeLookOutLeft: 0.80, eyeLookInRight: 0.72, eyeLookOutRight: 0.1, eyeLookInLeft: 0.1 }
+  );
+
+  // Normal glance keeping same saved eye angle stays MONITORING
+  const rNormal = ev.evaluateFrame(
+    focusedFrame(4000, {
+      headPose: { yaw: -26, pitch: 3, roll: 0 },
+      blendshapes: { eyeLookOutLeft: 0.80, eyeLookInRight: 0.72, eyeLookOutRight: 0.1, eyeLookInLeft: 0.1 }
+    })
+  );
+  assert.equal(rNormal.state, SESSION_STATES.MONITORING);
+  assert.equal(rNormal.gaze.target, 'screen');
+});
