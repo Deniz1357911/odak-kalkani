@@ -4,7 +4,7 @@ OdakKalkanı; bilgisayar kameranızdan, **USB kablo ile bağlı telefonunuzdan**
 
 ---
 
-## Öne Çıkan Özellikler (v1.3.0)
+## Öne Çıkan Özellikler (v1.5.0)
 
 - **Tek Tıkla Başlatma (`OdakKalkanı.exe`) & Tam Otomatik Hazırlık:**
   - Açılış ekranı yerel kamera sunucusunu başlatır; bilgisayarda **Ollama kurulu değilse otomatik olarak indirip sessizce kurar** (yönetici şifresi gerektirmez), ardından Ollama servisini ve GPU vizyon modelini (`qwen2.5vl:3b`) indirip uygulamayı açar. İstenirse açılışta **"Atla"** denerek doğrudan dahili MediaPipe AI ile devam edilebilir veya daha sonra Ayarlar'dan tek tıkla **"Ollama'yı İndir ve Kur"** butonundan kurulabilir.
@@ -21,8 +21,11 @@ OdakKalkanı; bilgisayar kameranızdan, **USB kablo ile bağlı telefonunuzdan**
 - **Kitap / Ekran Moduna Göre Bakış & Monitör Denetimi:**
   - *Defter / Kitap Modu:* Başınızı kitaptan kaldırıp başka yöne veya yukarı baktığınızda uyarır.
   - *Bilgisayar / Ekran* & *Hibrit Mod:* Aktif pencereyi ve ekran görüntüsünü yerel AI ile denetler. Oyunları (`Valorant`, `CS2`, `LoL` vb.), sosyal medyayı ve ders dışı eğlence videolarını yakalar; ders anlatımları, PDF, notlar ve IDE'lere izin verir.
-- **1080p · 60 FPS Yerel WebRTC Donanım Akışı & USB Telefon Kamerası:**
-  - Telefona ek uygulama kurmadan doğrudan tarayıcı üzerinden **`iceServers: []` %100 yerel WebRTC** donanım video akışı (H.264/VP8, 60 FPS) kurar; saf USB tüneli veya ICE kurulamadığı durumda `OffscreenCanvas` tabanlı optimize JPEG akışına otomatik geçer. Masaüstü MediaPipe motoru tam kare AI algılamasını 640px ölçeğinde çalıştırıp yüksek FPS korurken, yakınlaştırılmış baş/kitap taramalarında tam 1080p çözünürlüğü korur.
+- **Gerçek 60 FPS Yerel Android APK + USB/WebRTC Telefon Kamerası:**
+  - Çoğu Android telefon (Xiaomi/Redmi dahil) Chrome tarayıcısına kamerayı 30 FPS ile kilitlerken, kurulum paketinin içine gömülü gelen **`OdakKalkani-Kamera.apk`** doğrudan Android **Camera2 High-Speed (60 FPS)** ve donanım **MediaCodec H.264** akışı kullanır; masaüstünde **WebCodecs GPU çözücü** ile gerçek 60 FPS görüntü verir. PC uygulamasındaki **60 FPS APK Kur ve Aç** butonuyla USB üzerinden tek tıkla telefona kurulup açılır; APK ayrıca GitHub Releases sayfasında da ayrı dosya olarak paylaşılır.
+  - APK kurmak istemeyenler için doğrudan tarayıcı üzerinden **`iceServers: []` %100 yerel WebRTC** ve `OffscreenCanvas` JPEG akışı da hazır çalışır.
+- **Fare & Monitör Yakınlığı Düzeltmesi:**
+  - *Hibrit* ve *Bilgisayar / Ekran* modlarında elinizdeki fare veya monitöre dokunma durumu yanlışlıkla "ekran tuttu" diye alarm vermez; monitörün önündeki telefon ve ders dışı nesneler yakalanmaya devam eder.
 
 ---
 
@@ -34,7 +37,7 @@ OdakKalkanı'nı başka bir Windows bilgisayara kurmanın **iki yolu** vardır:
 
 Bu yöntemde **Node.js, npm, Git, ADB, Ollama veya MediaPipe modellerini tek tek elle indirip kurmanız gerekmez**; uygulama ilk açılışta eksikleri kendisi tamamlar.
 
-1. **[GitHub Releases sayfasından](https://github.com/Deniz1357911/odak-kalkani/releases/latest)** en güncel `OdakKalkani-Setup-*.exe` dosyasını indirin ve çalıştırıp kurun.
+1. **[GitHub Releases sayfasından](https://github.com/Deniz1357911/odak-kalkani/releases/latest)** en güncel `OdakKalkani-Setup-*.exe` *(isteğe bağlı olarak `OdakKalkani-Kamera.apk` dosyasını da — kurulum paketinin içinde zaten gömülüdür)* indirin ve kurun.
 2. OdakKalkanı'nı açın:
    - Bilgisayarınızda Ollama yoksa açılış ekranı otomatik olarak `OllamaSetup.exe` dosyasını indirip sessizce kurar, ardından `qwen2.5vl:3b` vizyon modelini (~3.2 GB) indirir.
    - İstemezseniz açılışta **"Atla (Hızlı Başlat)"** butonuna basarak yalnızca dahili MediaPipe AI (telefon, nesne, duruş, bakış, tırnak yeme, uyuma sensörü ve pencere engellemesi) ile doğrudan kullanabilirsiniz; sonradan Ayarlar sekmesindeki **"Ollama'yı İndir ve Kur"** butonuyla tek tıkla kurulum yapabilirsiniz.
@@ -63,10 +66,12 @@ Uygulamayı doğrudan kaynak koddan çalıştırmak veya kendiniz `.exe` derleme
    npm install
    npm run download-models
    npm run download-adb
+   npm run download-android-sdk
+   npm run build:apk
    npm start
    ```
 
-Windows kurulum dosyası (`dist/OdakKalkani-Setup-1.3.0.exe`) ve taşınabilir `.exe` (`dist/win-unpacked/OdakKalkanı.exe`) üretmek için:
+Windows kurulum dosyası (`dist/OdakKalkani-Setup-1.5.0.exe`) ve taşınabilir `.exe` (`dist/win-unpacked/OdakKalkanı.exe`) üretmek için:
 
 ```bash
 npm run build:win
@@ -76,7 +81,7 @@ npm run build:win
 
 ## Telefon Kamerası & Donanım Notları
 
-- **USB Kablo Telefon Kamerası:** Android telefonda *Ayarlar → Telefon Hakkında → Derleme Numarası* üzerine 7 kez dokunup Geliştirici Seçeneklerini açın, **USB Hata Ayıklama (USB Debugging)** ayarını aktif edin ve telefonda **Google Chrome** bulundurun. USB'yi bağlayıp telefondan izin onayını verin.
+- **USB Kablo Telefon Kamerası (60 FPS APK veya Tarayıcı):** Android telefonda *Ayarlar → Telefon Hakkında → Derleme Numarası* üzerine 7 kez dokunup Geliştirici Seçeneklerini açın, **USB Hata Ayıklama (USB Debugging)** ayarını aktif edin (Xiaomi/Redmi cihazlarda APK kurulumu için varsa *USB üzerinden yükle* iznini de açın). USB'yi bağlayıp **60 FPS APK Kur ve Aç**'a basın veya APK'yı telefona `OdakKalkani-Kamera.apk` üzerinden elle kurun.
 - **Wi-Fi Telefon Kamerası:** Telefon ve PC aynı Wi-Fi ağında olmalıdır. Windows Güvenlik Duvarı bağlantıyı engellerse yönetici PowerShell üzerinden güvenlik duvarı betiğini çalıştırın:
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/allow-firewall.ps1

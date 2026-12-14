@@ -187,18 +187,25 @@ function registerIpcHandlers() {
   ipcMain.handle('usb:getStatus', async () => {
     const res = await usbAdbManager.getDevices();
     const readyDev = res.devices.find((d) => d.state === 'device');
+    const apkPath = getResourcePath('assets', 'apk', 'OdakKalkani-Kamera.apk');
+    const apkBundled = fs.existsSync(apkPath);
     let tunnel = null;
+    let apkInstalled = false;
     if (readyDev && lanServer?.httpPort) {
       tunnel = await usbAdbManager.setupUsbTunnel(
         readyDev.serial,
         lanServer.httpPort,
         lanServer.httpsPort
       );
+      apkInstalled = await usbAdbManager.isApkInstalled(readyDev.serial);
     }
     return {
       ...res,
       tunnel,
-      usbPhoneUrl: lanServer ? lanServer.getUsbPhoneUrl() : ''
+      apkBundled,
+      apkInstalled,
+      usbPhoneUrl: lanServer ? lanServer.getUsbPhoneUrl() : '',
+      usbWsUrl: lanServer ? lanServer.getUsbWsUrl() : ''
     };
   });
 
@@ -210,7 +217,8 @@ function registerIpcHandlers() {
     );
     return {
       ...tunnel,
-      usbPhoneUrl: lanServer.getUsbPhoneUrl()
+      usbPhoneUrl: lanServer.getUsbPhoneUrl(),
+      usbWsUrl: lanServer.getUsbWsUrl()
     };
   });
 
@@ -222,6 +230,42 @@ function registerIpcHandlers() {
     );
     if (!tunnel.ok) return tunnel;
     return usbAdbManager.openPhoneCamera(serial, lanServer.getUsbPhoneUrl());
+  });
+
+  ipcMain.handle('usb:installAndLaunchApk', async (_ev, payload = {}) => {
+    const serial = typeof payload === 'string' ? payload : payload?.serial;
+    const forceInstall = Boolean(typeof payload === 'object' && payload?.forceInstall);
+    const tunnel = await usbAdbManager.setupUsbTunnel(
+      serial,
+      lanServer.httpPort,
+      lanServer.httpsPort
+    );
+    if (!tunnel.ok) return tunnel;
+
+    const apkPath = getResourcePath('assets', 'apk', 'OdakKalkani-Kamera.apk');
+    const already = forceInstall ? false : await usbAdbManager.isApkInstalled(serial);
+    if (!already) {
+      const inst = await usbAdbManager.installApk(serial, apkPath);
+      if (!inst.ok) {
+        return { ...inst, stage: 'install' };
+      }
+    }
+    const launched = await usbAdbManager.launchApk(serial, lanServer.getUsbWsUrl());
+    return {
+      ...launched,
+      installedNow: !already,
+      apkInstalled: true
+    };
+  });
+
+  ipcMain.handle('usb:launchApk', async (_ev, serial) => {
+    const tunnel = await usbAdbManager.setupUsbTunnel(
+      serial,
+      lanServer.httpPort,
+      lanServer.httpsPort
+    );
+    if (!tunnel.ok) return tunnel;
+    return usbAdbManager.launchApk(serial, lanServer.getUsbWsUrl());
   });
 
   ipcMain.handle('ollama:status', (_ev, baseUrl) => ollamaManager.checkStatus(baseUrl));
@@ -620,6 +664,7 @@ app
     lanServer = new LanServer({
       projectRoot: PROJECT_ROOT,
       modelsDir: getResourcePath('models'),
+      apkPath: getResourcePath('assets', 'apk', 'OdakKalkani-Kamera.apk'),
       mediapipeDir: app.isPackaged
         ? getResourcePath('mediapipe')
         : path.join(PROJECT_ROOT, 'node_modules', '@mediapipe', 'tasks-vision'),

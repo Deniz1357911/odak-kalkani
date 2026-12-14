@@ -168,9 +168,23 @@ export const DEFAULT_SETTINGS = {
   screenWhitelist: ''
 };
 
-export function getTurkishObjectLabel(rawLabel) {
+export function isComputerStudyProfile(postureProfile) {
+  return postureProfile === 'hybrid' || postureProfile === 'screen';
+}
+
+export function isAllowedStudyLabel(label, postureProfile = 'hybrid') {
+  if (!label) return false;
+  const key = String(label).toLowerCase();
+  if (ALLOWED_STUDY_LABELS.has(key)) return true;
+  return key === 'tv' && isComputerStudyProfile(postureProfile);
+}
+
+export function getTurkishObjectLabel(rawLabel, postureProfile = null) {
   if (!rawLabel) return 'Bilinmeyen Nesne';
   const key = String(rawLabel).toLowerCase();
+  if (key === 'tv' && isComputerStudyProfile(postureProfile)) {
+    return 'Monitör / Ekran';
+  }
   return OBJECT_LABELS_TR[key] || rawLabel;
 }
 
@@ -556,13 +570,18 @@ export function extractPoseSleepMetrics(landmarks) {
   };
 }
 
-export function buildForbiddenLabelMap(categories = DEFAULT_SETTINGS.categories) {
+export function buildForbiddenLabelMap(
+  categories = DEFAULT_SETTINGS.categories,
+  postureProfile = null
+) {
   const map = new Map();
   const cfg = { ...DEFAULT_SETTINGS.categories, ...(categories || {}) };
+  const allowMonitor = isComputerStudyProfile(postureProfile);
 
   for (const [catKey, labels] of Object.entries(DISTRACTION_CATEGORIES)) {
     if (!cfg[catKey]) continue;
     for (const label of labels) {
+      if (label === 'tv' && allowMonitor) continue;
       map.set(label, catKey);
     }
   }
@@ -937,7 +956,10 @@ export class FocusSessionEvaluator {
     const isStill = headSpeed <= 0.055 && handSpeed <= 0.11;
 
     const threshold = Number(this.settings.confidenceThreshold ?? 0.45);
-    const forbiddenMap = buildForbiddenLabelMap(this.settings.categories);
+    const forbiddenMap = buildForbiddenLabelMap(
+      this.settings.categories,
+      this.settings.postureProfile
+    );
 
     const studyHardwareBoxes = objects
       .filter((o) => {
@@ -1013,7 +1035,7 @@ export class FocusSessionEvaluator {
       if (
         label === 'cell phone' ||
         label === 'person' ||
-        ALLOWED_STUDY_LABELS.has(label) ||
+        isAllowedStudyLabel(label, this.settings.postureProfile) ||
         IGNORED_BACKGROUND_LABELS.has(label)
       ) {
         continue;

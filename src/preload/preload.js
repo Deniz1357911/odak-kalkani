@@ -24,6 +24,9 @@ contextBridge.exposeInMainWorld('odakApi', {
   getUsbStatus: () => ipcRenderer.invoke('usb:getStatus'),
   setupUsbTunnel: (serial) => ipcRenderer.invoke('usb:setupTunnel', serial),
   openUsbPhoneCamera: (serial) => ipcRenderer.invoke('usb:openOnPhone', serial),
+  installAndLaunchUsbApk: (serial, forceInstall = false) =>
+    ipcRenderer.invoke('usb:installAndLaunchApk', { serial, forceInstall }),
+  launchUsbApk: (serial) => ipcRenderer.invoke('usb:launchApk', serial),
 
   getOllamaStatus: (baseUrl) => ipcRenderer.invoke('ollama:status', baseUrl),
   startOllama: (baseUrl) => ipcRenderer.invoke('ollama:start', baseUrl),

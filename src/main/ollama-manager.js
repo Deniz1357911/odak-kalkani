@@ -510,7 +510,7 @@ class OllamaManager {
     const prompt =
       'Look carefully at this webcam photo of a student at a desk (the camera may view the student from the front or from a side angle/profile).\n' +
       'Default is distracted=false (studying or normal).\n' +
-      'An open book or notebook lying flat or tilted on the desk, seen from the front or side, is normal studying (distracted=false).\n' +
+      'An open book, notebook, computer monitor, mouse, keyboard, or laptop on the desk (even if the student touches/uses the mouse, keyboard, or monitor) is normal studying (distracted=false).\n' +
       'Set distracted=true, category="phone" or "object" ONLY IF you CLEARLY see the person actively holding/playing with a smartphone or a non-study object (like slime, keychain, toy, game controller, snack) in their hands right now.\n' +
       'Set distracted=true, category="sleep" ONLY IF the student is unmistakably sleeping in a sleeping posture right now (head resting down on desk/arms, or head slumped back/sideways with eyes clearly closed).\n' +
       'Looking down at a book/notebook, writing, side-angle view, or eyes simply not visible to the camera is NOT sleeping (distracted MUST be false).\n' +

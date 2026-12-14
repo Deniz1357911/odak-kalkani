@@ -3,4 +3,5 @@ dist/
 models/
 tools/
 .certs/
+android-cam/build/
 *.log

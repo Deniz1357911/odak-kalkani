@@ -86,6 +86,8 @@ class LanServer {
   constructor(options = {}) {
     this.projectRoot = options.projectRoot || path.resolve(__dirname, '..', '..');
     this.certsDir = options.certsDir || path.join(this.projectRoot, '.certs');
+    this.apkPath =
+      options.apkPath || path.join(this.projectRoot, 'assets', 'apk', 'OdakKalkani-Kamera.apk');
     this.preferredHttpPort = options.preferredHttpPort ?? 18443;
     this.preferredHttpsPort = options.preferredHttpsPort ?? 8443;
     this.onPhoneStatusChange = options.onPhoneStatusChange || (() => {});
@@ -261,6 +263,10 @@ class LanServer {
       return;
     }
 
+    if (pathname === '/download/apk') {
+      return this._serveApkFile(res);
+    }
+
     if (
       pathname === '/phone' ||
       pathname === '/phone.html' ||
@@ -289,6 +295,9 @@ class LanServer {
     const reqUrl = new URL(req.url || '/', 'https://localhost');
     const pathname = reqUrl.pathname;
 
+    if (pathname === '/download/apk') {
+      return this._serveApkFile(res);
+    }
     if (pathname === '/' || pathname === '/phone' || pathname === '/phone.html') {
       return serveStaticFile(res, path.join(this.phoneDir, 'phone.html'));
     }
@@ -338,7 +347,8 @@ class LanServer {
             msg &&
             (msg.type === 'rtc-answer' ||
               msg.type === 'rtc-ice' ||
-              msg.type === 'rtc-request-offer')
+              msg.type === 'rtc-request-offer' ||
+              msg.type === 'h264-request-keyframe')
           ) {
             for (const client of this.phoneClients) {
               if (client.readyState === WebSocket.OPEN) {
@@ -408,6 +418,7 @@ class LanServer {
               this.phoneStatus.device = msg.device || 'Telefon Kamerası';
               this.phoneStatus.width = Number(msg.width || 0);
               this.phoneStatus.height = Number(msg.height || 0);
+              if (msg.transport) this.phoneStatus.transport = msg.transport;
               this._emitPhoneStatus();
             } else if (msg.type === 'rtc-offer' || msg.type === 'rtc-ice') {
               for (const client of this.desktopClients) {
@@ -428,12 +439,31 @@ class LanServer {
         }
 
         this._frameCounter += 1;
-        this.phoneStatus.transport = 'jpeg';
+        const isH264Packet =
+          Buffer.isBuffer(data) &&
+          data.length > 16 &&
+          data[0] === 0x48 &&
+          data[1] === 0x32 &&
+          data[2] === 0x36 &&
+          data[3] === 0x34;
+
+        if (isH264Packet) {
+          this.phoneStatus.transport = 'h264';
+          const pktW = data.readUInt16BE(6);
+          const pktH = data.readUInt16BE(8);
+          if (pktW > 0 && pktH > 0) {
+            this.phoneStatus.width = pktW;
+            this.phoneStatus.height = pktH;
+          }
+        } else {
+          this.phoneStatus.transport = 'jpeg';
+        }
         this.phoneStatus.lastFrameAt = Date.now();
 
-        // Relay binary JPEG directly to desktop renderer clients (allow up to 6 MB for 1080p60)
+        // Relay binary H.264 or JPEG frame directly to desktop renderer clients
+        const maxClientBuffer = isH264Packet ? 8 * 1024 * 1024 : 6 * 1024 * 1024;
         for (const client of this.desktopClients) {
-          if (client.readyState === WebSocket.OPEN && client.bufferedAmount < 6 * 1024 * 1024) {
+          if (client.readyState === WebSocket.OPEN && client.bufferedAmount < maxClientBuffer) {
             client.send(data, { binary: true });
           }
         }
@@ -497,12 +527,32 @@ class LanServer {
     });
   }
 
+  _serveApkFile(res) {
+    if (!this.apkPath || !fs.existsSync(this.apkPath)) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('OdakKalkani-Kamera.apk bulunamadı.');
+      return;
+    }
+    const stat = fs.statSync(this.apkPath);
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.android.package-archive',
+      'Content-Length': stat.size,
+      'Content-Disposition': 'attachment; filename="OdakKalkani-Kamera.apk"',
+      'Cache-Control': 'no-cache'
+    });
+    fs.createReadStream(this.apkPath).pipe(res);
+  }
+
   getPhoneUrl() {
     return `https://${this.selectedIp}:${this.httpsPort}/phone?pin=${this.pin}`;
   }
 
   getUsbPhoneUrl() {
     return `http://127.0.0.1:${this.httpPort}/phone?pin=${this.pin}&mode=usb`;
+  }
+
+  getUsbWsUrl() {
+    return `ws://127.0.0.1:${this.httpPort}/ws-phone?pin=${this.pin}`;
   }
 
   setSelectedIp(ip) {
@@ -544,6 +594,7 @@ class LanServer {
       pin: this.pin,
       phoneUrl,
       usbPhoneUrl: this.getUsbPhoneUrl(),
+      usbWsUrl: this.getUsbWsUrl(),
       qrDataUrl,
       phoneStatus: { ...this.phoneStatus }
     };

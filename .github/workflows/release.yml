@@ -20,6 +20,12 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Setup JDK 17 (for Android APK build)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
       - name: Install dependencies
         run: npm ci
 
@@ -29,15 +35,25 @@ jobs:
       - name: Download Android ADB platform-tools
         run: npm run download-adb
 
+      - name: Setup Android SDK & Build Companion APK
+        run: |
+          npm run download-android-sdk
+          npm run build:apk
+
       - name: Run unit tests
         run: npm test
 
       - name: Build Windows installer
         run: npx electron-builder --win --publish never
 
+      - name: Copy APK to release artifacts
+        run: Copy-Item assets\apk\OdakKalkani-Kamera.apk dist\OdakKalkani-Kamera.apk -Force
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: "OdakKalkanı ${{ github.ref_name }}"
           generate_release_notes: true
-          files: dist/OdakKalkani-Setup-*.exe
+          files: |
+            dist/OdakKalkani-Setup-*.exe
+            dist/OdakKalkani-Kamera.apk

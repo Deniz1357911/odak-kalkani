@@ -70,7 +70,7 @@
         <div id="warningMeterWrap" class="warning-meter hidden">
           <div class="warning-meter-head">
             <span id="warningMeterLabel">Uyarı algılandı...</span>
-            <span id="warningMeterPct">0%</span>
+            <span id="warningMeterPct">--</span>
           </div>
           <div class="warning-meter-track">
             <div id="warningMeterFill" class="warning-meter-fill"></div>
@@ -148,23 +148,29 @@
               </div>
 
               <div class="inline-field">
-                <button type="button" id="openOnPhoneBtn" class="btn primary full">
-                  Telefonda Kamerayı Aç (1 Tık)
+                <button type="button" id="openApkOnPhoneBtn" class="btn primary full" disabled>
+                  60 FPS APK Kur ve Aç (1 Tık)
                 </button>
               </div>
 
-              <label>USB Kamera Bağlantı Adresi (SSL Uyarısız)</label>
+              <div class="inline-field">
+                <button type="button" id="openOnPhoneBtn" class="btn secondary full">
+                  Tarayıcıda Aç (30 FPS)
+                </button>
+              </div>
+
+              <label>USB Kamera Bağlantı Adresi (Tarayıcı Yedek)</label>
               <div class="inline-field">
                 <input id="usbPhoneUrlInput" type="text" readonly />
                 <button type="button" id="copyUsbUrlBtn" class="btn secondary small">Kopyala</button>
               </div>
 
               <div class="guide-box">
-                <strong>USB Kablo ile Nasıl Kullanılır?</strong>
+                <strong>USB Kablo ile 60 FPS Nasıl Kullanılır?</strong>
                 <ol>
-                  <li>Android telefonunu USB kablo ile PC'ye bağla ve <em>Geliştirici Seçenekleri → USB Hata Ayıklama</em>'yı aç (ilk seferde ekrandaki onayı kabul et).</li>
-                  <li><strong>Tara / Tünel Kur</strong> ardından <strong>Telefonda Kamerayı Aç</strong>'a bas (veya telefon tarayıcısında yukarıdaki adresi aç).</li>
-                  <li>Telefonda 1080p · 60 FPS · JPEG %100 seçip <strong>Kamerayı Başlat</strong>'a dokun. (Android 14+ veya iPhone'da USB Web Kamerası modu açıksa doğrudan <em>Bilgisayar / USB</em> sekmesinde de görünür.)</li>
+                  <li>Android telefonunu USB kablo ile PC'ye bağla ve <em>Geliştirici Seçenekleri - USB Hata Ayıklama</em>'yı aç.</li>
+                  <li><strong>60 FPS APK Kur ve Aç</strong> butonuna bas. Uygulama ilk seferde telefona otomatik kurulur ve 60 FPS H.264 yayın başlar.</li>
+                  <li>İstersen APK kurmadan da <em>Tarayıcıda Aç (30 FPS)</em> ile devam edebilirsin.</li>
                 </ol>
               </div>
             </div>

@@ -1,17 +1,21 @@
 import {
-  ALLOWED_STUDY_LABELS,
   IGNORED_BACKGROUND_LABELS,
   boxIoU,
   buildForbiddenLabelMap,
   extractPoseSleepMetrics,
   getTurkishObjectLabel,
   handLandmarksToBox,
+  isAllowedStudyLabel,
   matrixToHeadPose,
   poseLandmarksToHeadData
 } from './distraction-logic.mjs';
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
+}
+
+function yieldFrame() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export class VisionEngine {
@@ -442,22 +446,7 @@ export class VisionEngine {
     }
   }
 
-  /**
-   * Runs ObjectDetector, FaceLandmarker, HandLandmarker and PoseLandmarker on a video or canvas frame.
-   * @param {HTMLVideoElement|HTMLCanvasElement|ImageBitmap} source
-   * @param {number} width
-   * @param {number} height
-   */
-  analyzeFrame(source, width, height) {
-    if (!this.ready || !source || !width || !height) {
-      return null;
-    }
-
-    const nowMs = Date.now();
-    this._frameCounter += 1;
-    const ts = Math.max(performance.now(), this._lastTs + 1);
-    this._lastTs = ts;
-
+  _prepareDetectInput(source, width, height) {
     let detectSource = source;
     let detectW = width;
     let detectH = height;
@@ -472,12 +461,10 @@ export class VisionEngine {
       this._aiCtx.drawImage(source, 0, 0, detectW, detectH);
       detectSource = this._aiCanvas;
     }
+    return { detectSource, detectW, detectH };
+  }
 
-    const objRes = this.objectDetector.detectForVideo(detectSource, ts);
-    const faceRes = this.faceLandmarker.detectForVideo(detectSource, ts);
-    const handRes = this.handLandmarker.detectForVideo(detectSource, ts);
-    const poseRes = this.poseLandmarker ? this.poseLandmarker.detectForVideo(detectSource, ts) : null;
-
+  _parseDetections(objRes, handRes, detectW, detectH) {
     const objects = [];
     for (const det of objRes?.detections || []) {
       const cat0 = det.categories?.[0];
@@ -524,17 +511,10 @@ export class VisionEngine {
       }
     }
 
-    const hasFreshBook = objects.some((o) => o.label === 'book');
-    if (
-      this.bookZoomDetector &&
-      this._bookCropCtx &&
-      (this._frameCounter % 3 === 0 || (!hasFreshBook && this._frameCounter % 2 === 0))
-    ) {
-      try {
-        this._runBookZoomScan(source, width, height, objects, handBoxes);
-      } catch (_) {}
-    }
+    return { objects, handBoxes, fingertips };
+  }
 
+  _finalizeFrame(source, width, height, objects, handBoxes, fingertips, faceRes, poseRes, nowMs) {
     this._updateBookPersistence(objects, nowMs);
 
     const poseLm = poseRes?.landmarks?.[0] || null;
@@ -645,17 +625,110 @@ export class VisionEngine {
     };
   }
 
-  drawOverlays(ctx, width, height, frameResult, isAlerting = false, categories = null) {
+  /**
+   * Synchronous analysis across all models (kept for compatibility).
+   */
+  analyzeFrame(source, width, height) {
+    if (!this.ready || !source || !width || !height) {
+      return null;
+    }
+
+    const nowMs = Date.now();
+    this._frameCounter += 1;
+    const ts = Math.max(performance.now(), this._lastTs + 1);
+    this._lastTs = ts;
+
+    const { detectSource, detectW, detectH } = this._prepareDetectInput(source, width, height);
+    const objRes = this.objectDetector.detectForVideo(detectSource, ts);
+    const faceRes = this.faceLandmarker.detectForVideo(detectSource, ts);
+    const handRes = this.handLandmarker.detectForVideo(detectSource, ts);
+    const poseRes = this.poseLandmarker ? this.poseLandmarker.detectForVideo(detectSource, ts) : null;
+
+    const { objects, handBoxes, fingertips } = this._parseDetections(objRes, handRes, detectW, detectH);
+    const hasFreshBook = objects.some((o) => o.label === 'book');
+    if (
+      this.bookZoomDetector &&
+      this._bookCropCtx &&
+      (this._frameCounter % 3 === 0 || (!hasFreshBook && this._frameCounter % 2 === 0))
+    ) {
+      try {
+        this._runBookZoomScan(source, width, height, objects, handBoxes);
+      } catch (_) {}
+    }
+
+    return this._finalizeFrame(source, width, height, objects, handBoxes, fingertips, faceRes, poseRes, nowMs);
+  }
+
+  /**
+   * Yield-sliced asynchronous frame analysis so preview rendering stays at 60 FPS
+   * and background tabs keep running smoothly.
+   */
+  async analyzeFrameAsync(source, width, height) {
+    if (!this.ready || !source || !width || !height) {
+      return null;
+    }
+
+    const nowMs = Date.now();
+    this._frameCounter += 1;
+    const ts = Math.max(performance.now(), this._lastTs + 1);
+    this._lastTs = ts;
+
+    const { detectSource, detectW, detectH } = this._prepareDetectInput(source, width, height);
+    const objRes = this.objectDetector.detectForVideo(detectSource, ts);
+    await yieldFrame();
+    if (!this.ready) return null;
+
+    const faceRes = this.faceLandmarker.detectForVideo(detectSource, ts);
+    await yieldFrame();
+    if (!this.ready) return null;
+
+    const handRes = this.handLandmarker.detectForVideo(detectSource, ts);
+    await yieldFrame();
+    if (!this.ready) return null;
+
+    const poseRes = this.poseLandmarker ? this.poseLandmarker.detectForVideo(detectSource, ts) : null;
+    const { objects, handBoxes, fingertips } = this._parseDetections(objRes, handRes, detectW, detectH);
+
+    const hasFreshBook = objects.some((o) => o.label === 'book');
+    if (
+      this.bookZoomDetector &&
+      this._bookCropCtx &&
+      (this._frameCounter % 3 === 0 || (!hasFreshBook && this._frameCounter % 2 === 0))
+    ) {
+      await yieldFrame();
+      if (!this.ready) return null;
+      try {
+        this._runBookZoomScan(source, width, height, objects, handBoxes);
+      } catch (_) {}
+    }
+
+    if (!faceRes?.faceLandmarks?.[0]?.length && this.faceCropLandmarker && this._headCropCtx && this._frameCounter % 2 === 0) {
+      await yieldFrame();
+      if (!this.ready) return null;
+    }
+
+    return this._finalizeFrame(source, width, height, objects, handBoxes, fingertips, faceRes, poseRes, nowMs);
+  }
+
+  drawOverlays(
+    ctx,
+    width,
+    height,
+    frameResult,
+    isAlerting = false,
+    categories = null,
+    postureProfile = 'hybrid'
+  ) {
     if (!ctx || !frameResult) return;
     ctx.save();
     ctx.lineWidth = 2;
     ctx.font = '600 13px "Segoe UI", sans-serif';
-    const forbiddenMap = buildForbiddenLabelMap(categories);
+    const forbiddenMap = buildForbiddenLabelMap(categories, postureProfile);
 
     // Draw objects
     for (const obj of frameResult.objects) {
       if (obj.label === 'person' || IGNORED_BACKGROUND_LABELS.has(obj.label)) continue;
-      const isAllowed = ALLOWED_STUDY_LABELS.has(obj.label);
+      const isAllowed = isAllowedStudyLabel(obj.label, postureProfile);
       const isForbidden = forbiddenMap.has(obj.label);
       if (!isAllowed && !isForbidden) continue;
 
@@ -668,7 +741,7 @@ export class VisionEngine {
       ctx.strokeStyle = color;
       ctx.strokeRect(x, y, w, h);
 
-      const labelText = `${getTurkishObjectLabel(obj.label)} ${Math.round(obj.score * 100)}%`;
+      const labelText = `${getTurkishObjectLabel(obj.label, postureProfile)} ${Math.round(obj.score * 100)}%`;
       const textWidth = ctx.measureText(labelText).width;
       const labelY = Math.max(20, y);
 

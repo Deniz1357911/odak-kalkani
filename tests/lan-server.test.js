@@ -244,6 +244,70 @@ test('LanServer serves desktop assets, WASM MIME types, phone HTTPS page, WSS PI
     usbPhoneWs.close();
     usbDesktopWs.close();
 
+    // 5c. H264 binary packet framing, keyframe request forwarding & /download/apk
+    assert.ok(info.usbWsUrl.startsWith(`ws://127.0.0.1:${info.httpPort}/ws-phone?pin=`));
+    const h264DesktopWs = new WebSocket(info.desktopWsUrl);
+    await new Promise((resolve, reject) => {
+      h264DesktopWs.once('open', resolve);
+      h264DesktopWs.once('error', reject);
+    });
+    const h264PhoneWs = new WebSocket(`ws://127.0.0.1:${info.httpPort}/ws-phone?pin=${info.pin}`);
+    await new Promise((resolve, reject) => {
+      h264PhoneWs.once('open', resolve);
+      h264PhoneWs.once('error', reject);
+    });
+
+    const keyReqPromise = new Promise((resolve) => {
+      const handler = (data, isBinary) => {
+        if (isBinary) return;
+        const msg = JSON.parse(data.toString('utf8'));
+        if (msg.type === 'h264-request-keyframe') {
+          h264PhoneWs.removeListener('message', handler);
+          resolve(msg);
+        }
+      };
+      h264PhoneWs.on('message', handler);
+    });
+    h264DesktopWs.send(JSON.stringify({ type: 'h264-request-keyframe' }));
+    assert.equal((await keyReqPromise).type, 'h264-request-keyframe');
+
+    const h264Hdr = Buffer.alloc(24);
+    h264Hdr.write('H264', 0, 'ascii');
+    h264Hdr[4] = 1; // keyframe
+    h264Hdr[5] = 1; // rotQuarter 90 deg
+    h264Hdr.writeUInt16BE(1920, 6);
+    h264Hdr.writeUInt16BE(1080, 8);
+    h264Hdr.writeUInt16BE(60, 10);
+    h264Hdr.writeUInt32BE(100, 12);
+
+    const h264RelayedPromise = new Promise((resolve) => {
+      const handler = (data, isBinary) => {
+        if (isBinary) {
+          h264DesktopWs.removeListener('message', handler);
+          resolve(Buffer.from(data));
+        }
+      };
+      h264DesktopWs.on('message', handler);
+    });
+    h264PhoneWs.send(h264Hdr);
+    const h264Relayed = await h264RelayedPromise;
+    assert.deepEqual(h264Relayed, h264Hdr);
+    assert.equal(server.phoneStatus.transport, 'h264');
+    assert.equal(server.phoneStatus.width, 1920);
+    assert.equal(server.phoneStatus.height, 1080);
+
+    h264PhoneWs.close();
+    h264DesktopWs.close();
+
+    // /download/apk serves APK when present (test via temporary apkPath mock)
+    const tmpApk = path.join(tempCerts, 'test.apk');
+    fs.writeFileSync(tmpApk, Buffer.from('PKTESTAPK'));
+    server.apkPath = tmpApk;
+    const apkRes = await httpGet(`http://127.0.0.1:${info.httpPort}/download/apk`);
+    assert.equal(apkRes.statusCode, 200);
+    assert.equal(apkRes.headers['content-type'], 'application/vnd.android.package-archive');
+    assert.equal(apkRes.body.toString('utf8'), 'PKTESTAPK');
+
     // 6. MJPEG proxy returns CORS header and stream content
     const mjpegUrl = encodeURIComponent(`http://127.0.0.1:${mockMjpegPort}/video`);
     const proxyRes = await httpGet(`http://127.0.0.1:${info.httpPort}/api/mjpeg?url=${mjpegUrl}`);

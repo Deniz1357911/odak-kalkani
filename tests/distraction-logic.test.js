@@ -898,3 +898,58 @@ test('drowsinessEnabled=false disables both posture sleep detection and Ollama s
     assert.equal(res.sleepPostureDetected, false);
   }
 });
+
+test('monitor (tv) and mouse in hybrid/screen modes are allowed, while phone in front of monitor still alerts', () => {
+  const {
+    FocusSessionEvaluator,
+    SESSION_STATES,
+    buildForbiddenLabelMap,
+    getTurkishObjectLabel,
+    isAllowedStudyLabel
+  } = logic;
+
+  assert.equal(isAllowedStudyLabel('tv', 'hybrid'), true);
+  assert.equal(isAllowedStudyLabel('tv', 'screen'), true);
+  assert.equal(isAllowedStudyLabel('tv', 'desk'), false);
+  assert.equal(getTurkishObjectLabel('tv', 'hybrid'), 'Monitör / Ekran');
+  assert.equal(getTurkishObjectLabel('tv', 'desk'), 'Televizyon / Ekran');
+  assert.equal(buildForbiddenLabelMap(undefined, 'hybrid').has('tv'), false);
+  assert.equal(buildForbiddenLabelMap(undefined, 'screen').has('tv'), false);
+  assert.equal(buildForbiddenLabelMap(undefined, 'desk').has('tv'), true);
+
+  // Hand holding mouse near/overlapping monitor in hybrid & screen modes -> never alerts
+  for (const profile of ['hybrid', 'screen']) {
+    const ev = new FocusSessionEvaluator({ postureProfile: profile, graceSec: 0.5 });
+    ev.start(1000);
+    const frameData = {
+      objects: [
+        { label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } },
+        { label: 'tv', score: 0.85, box: { xMin: 0.35, yMin: 0.30, xMax: 0.75, yMax: 0.72 } },
+        { label: 'mouse', score: 0.75, box: { xMin: 0.58, yMin: 0.65, xMax: 0.68, yMax: 0.76 } }
+      ],
+      handBoxes: [{ xMin: 0.56, yMin: 0.62, xMax: 0.70, yMax: 0.78 }]
+    };
+    for (let t = 1200; t <= 3500; t += 200) {
+      const res = ev.evaluateFrame(focusedFrame(t, frameData));
+      assert.equal(res.state, SESSION_STATES.MONITORING);
+    }
+  }
+
+  // Real cell phone held in front of monitor in hybrid mode STILL triggers phone alert
+  const evPhone = new FocusSessionEvaluator({ postureProfile: 'hybrid', graceSec: 0.5 });
+  evPhone.start(1000);
+  const phoneInFrontOfMonitor = {
+    objects: [
+      { label: 'person', score: 0.9, box: { xMin: 0.2, yMin: 0.1, xMax: 0.8, yMax: 0.9 } },
+      { label: 'tv', score: 0.85, box: { xMin: 0.35, yMin: 0.30, xMax: 0.75, yMax: 0.72 } },
+      { label: 'cell phone', score: 0.80, box: { xMin: 0.48, yMin: 0.42, xMax: 0.58, yMax: 0.60 } }
+    ],
+    handBoxes: [{ xMin: 0.46, yMin: 0.40, xMax: 0.60, yMax: 0.62 }]
+  };
+  evPhone.evaluateFrame(focusedFrame(1100, phoneInFrontOfMonitor));
+  evPhone.evaluateFrame(focusedFrame(1300, phoneInFrontOfMonitor));
+  evPhone.evaluateFrame(focusedFrame(1500, phoneInFrontOfMonitor));
+  const resPhone = evPhone.evaluateFrame(focusedFrame(2200, phoneInFrontOfMonitor));
+  assert.equal(resPhone.state, SESSION_STATES.ALERT);
+  assert.equal(resPhone.category, 'phone');
+});

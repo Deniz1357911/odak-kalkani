@@ -5,13 +5,24 @@
   <title>OdakKalkanı Başlatılıyor</title>
   <style>
     * { box-sizing: border-box; }
+    :root {
+      color-scheme: dark;
+      --bg: #0f1218;
+      --surface: #161b24;
+      --border: #2c3648;
+      --text: #eef2f8;
+      --muted: #b0bccf;
+      --accent: #3b82f6;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
-      background: #0b0f17;
-      color: #e7eef9;
+      background: var(--bg);
+      color: var(--text);
       font-family: "Segoe UI", system-ui, sans-serif;
       overflow: hidden;
       user-select: none;
@@ -19,12 +30,12 @@
     .card {
       width: 100%;
       height: 100%;
-      padding: 26px 28px;
+      padding: 24px 28px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      border: 1px solid #243249;
-      background: radial-gradient(circle at top right, rgba(59, 130, 246, 0.14), transparent 55%), #0b0f17;
+      border: 1px solid var(--border);
+      background: var(--bg);
     }
     .head {
       display: flex;
@@ -32,43 +43,44 @@
       gap: 14px;
     }
     .logo {
-      width: 48px;
-      height: 48px;
-      border-radius: 14px;
-      background: linear-gradient(135deg, #2563eb, #0ea5e9);
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid #3b82f6;
       display: flex;
       align-items: center;
       justify-content: center;
       font-weight: 800;
-      font-size: 18px;
-      color: #fff;
-      box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);
+      font-size: 16px;
+      letter-spacing: 0.04em;
+      color: #93c5fd;
     }
     h1 {
       margin: 0;
-      font-size: 21px;
-      font-weight: 800;
+      font-size: 20px;
+      font-weight: 700;
     }
     .sub {
       margin: 3px 0 0;
       font-size: 12px;
-      color: #93a4bf;
+      color: var(--muted);
     }
     .steps {
       display: flex;
       flex-direction: column;
       gap: 8px;
-      margin: 14px 0;
+      margin: 12px 0;
     }
     .step {
       display: flex;
       align-items: center;
       gap: 10px;
       font-size: 13px;
-      color: #64748b;
+      color: #94a3b8;
     }
     .step.active {
-      color: #f1f5f9;
+      color: var(--text);
       font-weight: 600;
     }
     .step.done {
@@ -78,21 +90,20 @@
       color: #fbbf24;
     }
     .dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      background: #334155;
+      width: 4px;
+      height: 14px;
+      border-radius: 2px;
+      background: #475569;
       flex-shrink: 0;
     }
     .step.active .dot {
-      background: #3b82f6;
-      box-shadow: 0 0 8px #3b82f6;
+      background: var(--accent);
     }
     .step.done .dot {
-      background: #22c55e;
+      background: var(--ok);
     }
     .step.warn .dot {
-      background: #f59e0b;
+      background: var(--warn);
     }
     .progress-wrap {
       display: flex;
@@ -102,57 +113,71 @@
     .status-line {
       display: flex;
       justify-content: space-between;
+      gap: 10px;
       font-size: 12px;
-      color: #cbd5e1;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
     }
     .track {
       height: 8px;
-      background: #141c2b;
+      background: var(--surface);
       border-radius: 999px;
       overflow: hidden;
-      border: 1px solid #243249;
+      border: 1px solid var(--border);
     }
     .fill {
       height: 100%;
-      width: 12%;
-      background: linear-gradient(90deg, #2563eb, #38bdf8);
-      transition: width 0.2s ease;
+      width: 100%;
+      background: var(--accent);
+      transform-origin: left center;
+      transform: scaleX(0.12);
+      transition: transform 0.2s ease;
     }
     .footer {
       display: flex;
       justify-content: flex-end;
-      margin-top: 8px;
+      margin-top: 6px;
+      min-height: 30px;
     }
     .skip-btn {
-      border: 1px solid #334155;
-      background: #182234;
-      color: #cbd5e1;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
       padding: 6px 12px;
       border-radius: 8px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
     }
+    .skip-btn:focus-visible {
+      outline: 2px solid #93c5fd;
+      outline-offset: 2px;
+    }
     .skip-btn.hidden {
       display: none;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .fill {
+        transition: none;
+      }
     }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="head">
-      <div class="logo">OK</div>
+      <div class="logo" aria-hidden="true">OK</div>
       <div>
         <h1>OdakKalkanı</h1>
-        <p class="sub">Tüm yapay zeka ve kamera bileşenleri otomatik hazırlanıyor...</p>
+        <p class="sub">Yerel yapay zeka ve kamera servisleri hazırlanıyor</p>
       </div>
     </div>
 
     <div class="steps">
-      <div class="step active" id="stepServer"><span class="dot"></span>1. Yerel sunucu ve kamera köprüsü</div>
-      <div class="step" id="stepOllama"><span class="dot"></span>2. Yerel Yapay Zeka (Ollama)</div>
-      <div class="step" id="stepModel"><span class="dot"></span>3. GPU vizyon modeli hazırlığı</div>
-      <div class="step" id="stepUi"><span class="dot"></span>4. Arayüz başlatılıyor</div>
+      <div class="step active" id="stepServer"><span class="dot" aria-hidden="true"></span>1. Yerel sunucu ve kamera köprüsü</div>
+      <div class="step" id="stepOllama"><span class="dot" aria-hidden="true"></span>2. Yerel Yapay Zeka (Ollama)</div>
+      <div class="step" id="stepModel"><span class="dot" aria-hidden="true"></span>3. GPU vizyon modeli hazırlığı</div>
+      <div class="step" id="stepUi"><span class="dot" aria-hidden="true"></span>4. Arayüz başlatılıyor</div>
     </div>
 
     <div class="progress-wrap">
@@ -187,7 +212,7 @@
       if (typeof payload.percent === 'number') {
         const pct = Math.max(0, Math.min(100, Math.round(payload.percent)));
         pctLabel.textContent = `%${pct}`;
-        progressFill.style.width = `${pct}%`;
+        progressFill.style.transform = `scaleX(${(pct / 100).toFixed(3)})`;
       }
       if (payload.steps) {
         for (const [k, state] of Object.entries(payload.steps)) {

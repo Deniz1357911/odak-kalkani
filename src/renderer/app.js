@@ -18,7 +18,7 @@ const stopBtn = document.getElementById('stopBtn');
 
 const stageFrame = document.getElementById('stageFrame');
 const previewCanvas = document.getElementById('previewCanvas');
-const previewCtx = previewCanvas.getContext('2d', { alpha: false });
+const previewCtx = previewCanvas.getContext('2d', { alpha: false, desynchronized: true });
 const cameraPlaceholder = document.getElementById('cameraPlaceholder');
 const placeholderText = document.getElementById('placeholderText');
 const stageAlertBanner = document.getElementById('stageAlertBanner');
@@ -64,6 +64,7 @@ const usbDeviceStatusText = document.getElementById('usbDeviceStatusText');
 const usbPhoneFpsText = document.getElementById('usbPhoneFpsText');
 const usbDeviceSelect = document.getElementById('usbDeviceSelect');
 const scanUsbBtn = document.getElementById('scanUsbBtn');
+const openApkOnPhoneBtn = document.getElementById('openApkOnPhoneBtn');
 const openOnPhoneBtn = document.getElementById('openOnPhoneBtn');
 const usbPhoneUrlInput = document.getElementById('usbPhoneUrlInput');
 const copyUsbUrlBtn = document.getElementById('copyUsbUrlBtn');
@@ -162,6 +163,16 @@ let phoneRtcActive = false;
 let pendingRtcIce = [];
 let pendingJpegBuffer = null;
 let jpegDecoding = false;
+
+// Native APK WebCodecs H.264 decoder state
+let phoneH264Decoder = null;
+let phoneH264Active = false;
+let phoneH264WaitingKey = true;
+let phoneH264Codec = '';
+let phoneH264RotQuarter = 0;
+let lastH264KeyReqAt = 0;
+let lastH264TsUs = -1;
+let usbApkInstalled = false;
 const phoneFrameCanvas = document.createElement('canvas');
 const phoneFrameCtx = phoneFrameCanvas.getContext('2d', { alpha: false });
 const ollamaCanvas = document.createElement('canvas');
@@ -349,11 +360,18 @@ function updatePhoneStatusUi(status) {
   if (lanInfo) lanInfo.phoneStatus = status;
   if (status.connected) {
     const isRtc = status.transport === 'webrtc';
-    const fpsText = isRtc ? `${status.fps || 0} FPS (WebRTC)` : `${status.fps || 0} FPS`;
+    const isH264 = status.transport === 'h264';
+    const fpsText = isRtc
+      ? `${status.fps || 0} FPS (WebRTC)`
+      : isH264
+        ? `${status.fps || 0} FPS (APK H.264)`
+        : `${status.fps || 0} FPS`;
     phoneConnDot.className = 'badge-dot connected';
     phoneConnText.textContent = isRtc
       ? 'Telefon bağlı — WebRTC Donanım Akışı'
-      : 'Telefon bağlı — Canlı yayın aktif';
+      : isH264
+        ? 'Telefon bağlı — APK 60 FPS Donanım Akışı'
+        : 'Telefon bağlı — Canlı yayın aktif';
     phoneFpsText.textContent = fpsText;
 
     usbPhoneDot.className = 'badge-dot connected';
@@ -364,6 +382,7 @@ function updatePhoneStatusUi(status) {
     }
   } else {
     cleanupPhoneRtc();
+    cleanupPhoneH264();
     phoneConnDot.className = 'badge-dot';
     phoneConnText.textContent = 'Telefon bağlantısı bekleniyor';
     phoneFpsText.textContent = '';
@@ -392,6 +411,7 @@ async function refreshUsbStatus() {
     if (!res.adbAvailable) {
       usbDeviceStatusText.textContent = 'ADB aracı bulunamadı (npm run download-adb).';
       openOnPhoneBtn.disabled = true;
+      openApkOnPhoneBtn.disabled = true;
       return;
     }
 
@@ -402,6 +422,7 @@ async function refreshUsbStatus() {
       usbDeviceSelect.appendChild(opt);
       usbDeviceStatusText.textContent = 'Telefon bağlı değil veya USB Hata Ayıklama kapalı.';
       openOnPhoneBtn.disabled = true;
+      openApkOnPhoneBtn.disabled = true;
       return;
     }
 
@@ -420,15 +441,25 @@ async function refreshUsbStatus() {
       usbDeviceSelect.appendChild(opt);
     }
 
+    usbApkInstalled = Boolean(res.apkInstalled);
+    openApkOnPhoneBtn.textContent = usbApkInstalled
+      ? '60 FPS Uygulamasını Aç (APK)'
+      : '60 FPS APK Kur ve Aç (1 Tık)';
+
     if (hasReady && res.tunnel?.ok) {
-      usbDeviceStatusText.textContent = 'USB tüneli kuruldu — Yayın başlatmaya hazır';
+      usbDeviceStatusText.textContent = usbApkInstalled
+        ? 'USB tüneli ve 60 FPS APK hazır'
+        : 'USB tüneli kuruldu — APK tek tıkla kurulmaya hazır';
       openOnPhoneBtn.disabled = false;
+      openApkOnPhoneBtn.disabled = !res.apkBundled && !usbApkInstalled;
     } else if (hasReady) {
       usbDeviceStatusText.textContent = `Tünel hatası: ${res.tunnel?.error || 'Bilinmiyor'}`;
       openOnPhoneBtn.disabled = false;
+      openApkOnPhoneBtn.disabled = false;
     } else {
       usbDeviceStatusText.textContent = 'Telefon ekranında "USB Hata Ayıklamaya İzin Ver" uyarısını onayla.';
       openOnPhoneBtn.disabled = true;
+      openApkOnPhoneBtn.disabled = true;
     }
   } catch (err) {
     usbDeviceStatusText.textContent = `USB tarama hatası: ${err.message}`;
@@ -487,20 +518,27 @@ async function refreshOllamaStatus() {
   }
 }
 
-function getWebcamConstraints() {
+function getWebcamConstraintCandidates() {
   const quality = settings.webcamQuality || '1080p60';
-  let videoCfg;
+  const devFilter = settings.selectedWebcamId
+    ? { deviceId: { exact: settings.selectedWebcamId } }
+    : {};
+
   if (quality === '720p30') {
-    videoCfg = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } };
-  } else if (quality === '1080p30') {
-    videoCfg = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } };
-  } else {
-    videoCfg = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, max: 60 } };
+    return [{ audio: false, video: { ...devFilter, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } }];
   }
-  if (settings.selectedWebcamId) {
-    videoCfg.deviceId = { exact: settings.selectedWebcamId };
+  if (quality === '1080p30') {
+    return [
+      { audio: false, video: { ...devFilter, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } } },
+      { audio: false, video: { ...devFilter, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } }
+    ];
   }
-  return { audio: false, video: videoCfg };
+  return [
+    { audio: false, video: { ...devFilter, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { min: 50, ideal: 60, max: 60 } } },
+    { audio: false, video: { ...devFilter, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60, max: 60 } } },
+    { audio: false, video: { ...devFilter, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { min: 50, ideal: 60, max: 60 } } },
+    { audio: false, video: settings.selectedWebcamId ? { deviceId: { exact: settings.selectedWebcamId } } : true }
+  ];
 }
 
 async function listWebcams() {
@@ -544,7 +582,21 @@ async function activateCameraSource() {
   if (settings.cameraSource === 'webcam') {
     showPlaceholder('Bilgisayar kamerası açılıyor...');
     try {
-      webcamStream = await navigator.mediaDevices.getUserMedia(getWebcamConstraints());
+      let lastCamErr = null;
+      for (const constraints of getWebcamConstraintCandidates()) {
+        try {
+          webcamStream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastCamErr = err;
+          if (err && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+            throw err;
+          }
+        }
+      }
+      if (!webcamStream) {
+        throw lastCamErr || new Error('Kamera açılamadı.');
+      }
       webcamVideo.srcObject = webcamStream;
       await webcamVideo.play();
       await listWebcams();
@@ -596,6 +648,160 @@ function cleanupPhoneRtc() {
   }
   if (phoneRtcVideo) {
     try { phoneRtcVideo.srcObject = null; } catch (_) {}
+  }
+}
+
+function cleanupPhoneH264() {
+  phoneH264Active = false;
+  phoneH264WaitingKey = true;
+  phoneH264Codec = '';
+  lastH264TsUs = -1;
+  if (phoneH264Decoder) {
+    try {
+      if (phoneH264Decoder.state !== 'closed') {
+        phoneH264Decoder.close();
+      }
+    } catch (_) {}
+    phoneH264Decoder = null;
+  }
+}
+
+function requestH264Keyframe() {
+  const now = performance.now();
+  if (now - lastH264KeyReqAt < 1200) return;
+  lastH264KeyReqAt = now;
+  if (desktopWs && desktopWs.readyState === WebSocket.OPEN) {
+    try {
+      desktopWs.send(JSON.stringify({ type: 'h264-request-keyframe' }));
+    } catch (_) {}
+  }
+}
+
+function parseAvcCodecFromAnnexB(bytes) {
+  for (let i = 0; i <= bytes.length - 7; i++) {
+    if (bytes[i] === 0 && bytes[i + 1] === 0) {
+      let startLen = 0;
+      if (bytes[i + 2] === 1) startLen = 3;
+      else if (bytes[i + 2] === 0 && bytes[i + 3] === 1) startLen = 4;
+      if (startLen > 0) {
+        const nalIdx = i + startLen;
+        if (nalIdx + 3 < bytes.length && (bytes[nalIdx] & 0x1f) === 7) {
+          const p = bytes[nalIdx + 1].toString(16).padStart(2, '0');
+          const c = bytes[nalIdx + 2].toString(16).padStart(2, '0');
+          const l = bytes[nalIdx + 3].toString(16).padStart(2, '0');
+          return `avc1.${p}${c}${l}`;
+        }
+      }
+    }
+  }
+  return 'avc1.42001f';
+}
+
+function ensurePhoneH264Decoder() {
+  if (typeof VideoDecoder !== 'function') return null;
+  if (phoneH264Decoder && phoneH264Decoder.state !== 'closed') {
+    return phoneH264Decoder;
+  }
+  phoneH264Codec = '';
+  phoneH264WaitingKey = true;
+  phoneH264Decoder = new VideoDecoder({
+    output: (frame) => {
+      try {
+        const fw = frame.displayWidth || frame.codedWidth;
+        const fh = frame.displayHeight || frame.codedHeight;
+        if (fw > 0 && fh > 0) {
+          const rq = phoneH264RotQuarter;
+          const outW = rq === 1 || rq === 3 ? fh : fw;
+          const outH = rq === 1 || rq === 3 ? fw : fh;
+          if (phoneFrameCanvas.width !== outW || phoneFrameCanvas.height !== outH) {
+            phoneFrameCanvas.width = outW;
+            phoneFrameCanvas.height = outH;
+          }
+          if (rq === 0) {
+            phoneFrameCtx.drawImage(frame, 0, 0, outW, outH);
+          } else {
+            phoneFrameCtx.save();
+            phoneFrameCtx.translate(outW / 2, outH / 2);
+            phoneFrameCtx.rotate((rq * Math.PI) / 2);
+            phoneFrameCtx.drawImage(frame, -fw / 2, -fh / 2, fw, fh);
+            phoneFrameCtx.restore();
+          }
+          phoneH264Active = true;
+          if (isPhoneStreamSource()) hidePlaceholder();
+        }
+      } finally {
+        frame.close();
+      }
+    },
+    error: () => {
+      cleanupPhoneH264();
+      requestH264Keyframe();
+    }
+  });
+  return phoneH264Decoder;
+}
+
+function handleH264Packet(arrayBuf) {
+  if (!arrayBuf || arrayBuf.byteLength <= 16) return;
+  const view = new DataView(arrayBuf);
+  const isKey = (view.getUint8(4) & 1) !== 0;
+  phoneH264RotQuarter = view.getUint8(5) & 3;
+  const tsMs = view.getUint32(12, false);
+  const nalData = new Uint8Array(arrayBuf, 16);
+
+  const dec = ensurePhoneH264Decoder();
+  if (!dec) return;
+
+  if (isKey) {
+    const codec = parseAvcCodecFromAnnexB(nalData);
+    if (dec.state !== 'configured' || phoneH264Codec !== codec) {
+      try {
+        dec.configure({
+          codec,
+          hardwareAcceleration: 'prefer-hardware',
+          optimizeForLatency: true
+        });
+      } catch (_) {
+        try {
+          dec.configure({ codec, optimizeForLatency: true });
+        } catch (cfgErr) {
+          console.warn('H.264 decoder configure hatası:', cfgErr);
+          return;
+        }
+      }
+      phoneH264Codec = codec;
+    }
+  } else if (phoneH264WaitingKey || dec.state !== 'configured') {
+    requestH264Keyframe();
+    return;
+  }
+
+  if (dec.decodeQueueSize > 3 && !isKey) {
+    phoneH264WaitingKey = true;
+    requestH264Keyframe();
+    return;
+  }
+
+  let tsUs = tsMs * 1000;
+  if (tsUs <= lastH264TsUs) {
+    tsUs = lastH264TsUs + 16667;
+  }
+  lastH264TsUs = tsUs;
+
+  try {
+    dec.decode(
+      new EncodedVideoChunk({
+        type: isKey ? 'key' : 'delta',
+        timestamp: tsUs,
+        data: nalData
+      })
+    );
+    if (isKey) {
+      phoneH264WaitingKey = false;
+    }
+  } catch (_) {
+    phoneH264WaitingKey = true;
+    requestH264Keyframe();
   }
 }
 
@@ -684,6 +890,7 @@ function connectDesktopWebSocket(wsUrl) {
   desktopWs.onopen = () => {
     try {
       desktopWs.send(JSON.stringify({ type: 'rtc-request-offer' }));
+      desktopWs.send(JSON.stringify({ type: 'h264-request-keyframe' }));
     } catch (_) {}
   };
 
@@ -694,7 +901,10 @@ function connectDesktopWebSocket(wsUrl) {
         if (!msg) return;
         if (msg.type === 'phone-status') {
           updatePhoneStatusUi(msg.status);
-          if (!msg.status?.connected) cleanupPhoneRtc();
+          if (!msg.status?.connected) {
+            cleanupPhoneRtc();
+            cleanupPhoneH264();
+          }
         } else if (msg.type === 'rtc-offer' && msg.sdp) {
           await handlePhoneRtcOffer(msg.sdp);
         } else if (msg.type === 'rtc-ice' && msg.candidate) {
@@ -709,6 +919,13 @@ function connectDesktopWebSocket(wsUrl) {
     }
 
     if (!isPhoneStreamSource()) return;
+    if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 16) {
+      const hdr = new Uint8Array(ev.data, 0, 4);
+      if (hdr[0] === 0x48 && hdr[1] === 0x32 && hdr[2] === 0x36 && hdr[3] === 0x34) {
+        handleH264Packet(ev.data);
+        return;
+      }
+    }
     if (phoneRtcActive && phoneRtcVideo.readyState >= 2) return;
     pendingJpegBuffer = ev.data;
     decodeLatestJpeg();
@@ -716,6 +933,7 @@ function connectDesktopWebSocket(wsUrl) {
 
   desktopWs.onclose = () => {
     cleanupPhoneRtc();
+    cleanupPhoneH264();
     setTimeout(() => {
       if (lanInfo?.desktopWsUrl) connectDesktopWebSocket(lanInfo.desktopWsUrl);
     }, 1500);
@@ -728,6 +946,9 @@ function getActiveFrameSource() {
       return { el: webcamVideo, w: webcamVideo.videoWidth, h: webcamVideo.videoHeight, transport: 'webcam' };
     }
   } else if (isPhoneStreamSource()) {
+    if (phoneH264Active && phoneFrameCanvas.width > 0 && phoneFrameCanvas.height > 0) {
+      return { el: phoneFrameCanvas, w: phoneFrameCanvas.width, h: phoneFrameCanvas.height, transport: 'h264' };
+    }
     if (phoneRtcActive && phoneRtcVideo.readyState >= 2 && phoneRtcVideo.videoWidth > 0) {
       return { el: phoneRtcVideo, w: phoneRtcVideo.videoWidth, h: phoneRtcVideo.videoHeight, transport: 'webrtc' };
     }
@@ -1147,14 +1368,20 @@ function renderPreviewLoop() {
         src.h,
         lastFrameResult,
         evaluator.state === SESSION_STATES.ALERT,
-        settings.categories
+        settings.categories,
+        settings.postureProfile
       );
     }
 
     fpsFrames += 1;
     const now = performance.now();
     if (now - lastFpsTick >= 1000) {
-      const rtcTag = src.transport === 'webrtc' ? ' · WebRTC' : '';
+      const rtcTag =
+        src.transport === 'h264'
+          ? ' · APK H.264'
+          : src.transport === 'webrtc'
+            ? ' · WebRTC'
+            : '';
       fpsBadge.textContent = `${fpsFrames} FPS (${src.w}x${src.h}${rtcTag})`;
       fpsFrames = 0;
       lastFpsTick = now;
@@ -1163,8 +1390,8 @@ function renderPreviewLoop() {
   requestAnimationFrame(renderPreviewLoop);
 }
 
-// Background-safe AI detection loop (~9 FPS, continues when minimized)
-function runDetectionTick() {
+// Background-safe AI detection loop (yield-sliced so preview runs smoothly at 60 FPS)
+async function runDetectionTick() {
   const sessionActive =
     evaluator.state === SESSION_STATES.MONITORING ||
     evaluator.state === SESSION_STATES.WARNING ||
@@ -1177,7 +1404,7 @@ function runDetectionTick() {
     try {
       let frameResult = null;
       if (vision.ready) {
-        frameResult = vision.analyzeFrame(src.el, src.w, src.h);
+        frameResult = await vision.analyzeFrameAsync(src.el, src.w, src.h);
         lastFrameResult = frameResult;
       }
 
@@ -1397,6 +1624,35 @@ function bindEvents() {
 
   // USB Phone events
   scanUsbBtn.addEventListener('click', refreshUsbStatus);
+
+  openApkOnPhoneBtn.addEventListener('click', async () => {
+    openApkOnPhoneBtn.disabled = true;
+    const prevLabel = openApkOnPhoneBtn.textContent;
+    openApkOnPhoneBtn.textContent = usbApkInstalled
+      ? 'Uygulama Açılıyor...'
+      : 'APK Kuruluyor (Telefonda Onayla)...';
+    usbDeviceStatusText.textContent = usbApkInstalled
+      ? 'OdakKalkanı Kamera uygulaması açılıyor...'
+      : 'OdakKalkani-Kamera.apk yükleniyor (ilk seferde telefondan onay gerekebilir)...';
+    const serial = usbDeviceSelect.value || undefined;
+    try {
+      const res = await api.installAndLaunchUsbApk(serial);
+      if (res.ok) {
+        usbApkInstalled = true;
+        openApkOnPhoneBtn.textContent = '60 FPS Uygulamasını Aç (APK)';
+        usbDeviceStatusText.textContent =
+          '60 FPS Kamera uygulaması açıldı — yayın otomatik bağlanacak!';
+      } else {
+        openApkOnPhoneBtn.textContent = prevLabel;
+        usbDeviceStatusText.textContent = `APK Hatası: ${res.error}`;
+      }
+    } catch (err) {
+      openApkOnPhoneBtn.textContent = prevLabel;
+      usbDeviceStatusText.textContent = `APK Hatası: ${err.message}`;
+    } finally {
+      openApkOnPhoneBtn.disabled = false;
+    }
+  });
 
   openOnPhoneBtn.addEventListener('click', async () => {
     openOnPhoneBtn.disabled = true;
